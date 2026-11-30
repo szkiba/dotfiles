@@ -15,6 +15,7 @@ import:
   - ./config.d/k6-cloud.yaml
   - ./config.d/k6-catalog.yaml
   - ./config.d/k6-synthetic.yaml
+  - ./config.d/k6-experimental.yaml
   - ./config.d/grafana-infra.yaml
   - ./config.d/oss-cli.yaml
   - ./config.d/oss-java.yaml

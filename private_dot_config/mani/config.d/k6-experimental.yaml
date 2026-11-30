@@ -1,0 +1,9 @@
+# The k6 tool itself, its extension builder, its docs and its CI.
+projects:
+  shabti:
+    url: https://github.com/grafana-experimental/shabti.git
+    path: ${PWD}/shabti
+    desc: Run user scripts from Go, safely and at scale
+    tags:
+      - experimental
+
