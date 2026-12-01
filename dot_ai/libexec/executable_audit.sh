@@ -374,6 +374,22 @@ JQ_PROG=$(
     | select(($ev | any(.[]; .kind == "tool" and .name == "Skill" and (.text | test("maker-checker")) and .ts < $p.ts)) | not)
     | ["WARN", "plan-unreviewed", "\(where($p)): the first plan of the session was shown before any maker-checker round"] | @tsv ),
 
+  # AGENTS.md (Plans, since 2026-12-01): a maker-checker round runs again when my feedback changes the plan by more than a detail.
+  # The first plan shown after a round is the reviewed one. A later plan shown with no round in between came from feedback,
+  # and counts as changed by more than a detail when its length differs by more than 15%.
+  ( select($agent == "claude")
+    | [ $E[] | select(.value.kind == "tool" and .value.name == "ExitPlanMode" and .value.ts >= "2026-12-01T18:16") | .value ] as $plans
+    | [ $E[] | select(.value.kind == "tool" and .value.name == "Bash" and (.value.text | test("run-checker"))) | .value.ts ] as $runs
+    | [ $plans[] as $p
+        | ([ $runs[] | select(. < $p.ts) ] | max) as $r
+        | select($r != null)
+        | ([ $plans[] | select(.ts > $r and .ts < $p.ts) ] | first) as $base
+        | select($base != null and ((($p.text | length) - ($base.text | length)) | fabs) > ($base.text | length) * 0.15)
+        | {p: $p, from: ($base.text | length), to: ($p.text | length)} ] as $late
+    | select(($late | length) > 0)
+    | $late[0] as $l
+    | ["WARN", "plan-revised-unreviewed", "\(where($l.p)): the plan was shown again after feedback changed it by more than a detail (\($l.from) to \($l.to) characters) with no maker-checker round in between"] | @tsv ),
+
   # A chat: prompt only allows reading, for that one message.
   ( ($E | map(select(.value.kind == "prompt")) ) as $PR
     | range(0; $PR | length) as $n
