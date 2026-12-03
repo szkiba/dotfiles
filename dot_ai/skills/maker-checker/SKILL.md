@@ -27,7 +27,7 @@ Also needed:
 
 ## When to use it
 
-Use it for a plan, spec or design before a non-trivial implementation, for a document before it is shared, and for a diff before committing. Do not use it for trivial changes. Run up to two rounds on your own, a second one only if the first led to non-trivial fixes. Later rounds usually find little, so do not start a third without asking: if the second round still has confirmed Blocker or Major findings, report them and let the user decide whether to continue.
+Use it for a plan, spec or design before a non-trivial implementation, for a document before it is shared, and for a diff before committing. Do not use it for trivial changes. Run up to two rounds on your own, a second one only if the first led to non-trivial fixes. On a big or difficult change, keep going as long as the last round had a confirmed Blocker or Major finding, up to five rounds in total, and ask before a sixth. On ordinary work, do not start a third round without asking: if the second round still has confirmed Blocker or Major findings, report them and let the user decide whether to continue.
 
 ## Files
 
@@ -77,7 +77,7 @@ Skip it for trivial changes, as with the checker.
 
 4. Verify every finding against the code before acting. Sort them into confirmed, already present before the change (report it, do not fix it in this change), and wrong. Fix what is confirmed, rerun tests and lint, and tighten any test that would pass for the wrong reason. Reproduce a claimed crash or race when it is cheap, for example by removing the guard and watching the test fail, then restore it. Then write `$run-response.md`: for each finding, your verdict, one line of reasoning, and what you changed.
 
-5. Report to the user in a few lines: each finding with your verdict, what you changed, and what you left alone. After the second round, say whether significant findings remain and ask whether to run another. If you ran a self-review, add one line: how many findings it raised, how many were real, and what you fixed, so the user can judge whether the step is worth its cost.
+5. Report to the user in a few lines: each finding with your verdict, what you changed, and what you left alone. After the last round you may run on your own, say whether significant findings remain and ask whether to run another. If you ran a self-review, add one line: how many findings it raised, how many were real, and what you fixed, so the user can judge whether the step is worth its cost.
 
 6. When no further round is planned and the milestone-snapshots skill applies (big work, jj set up), take the milestone snapshot now, not before or between rounds. Add the `Review:` trailer described in that skill, and say so if you changed code after the last round. A jj snapshot needs no approval, see the jj section of AGENTS.md. Git commits and pushes follow the user's global agent instructions: show the exact commit message and wait for approval, and ask before every push.
 
