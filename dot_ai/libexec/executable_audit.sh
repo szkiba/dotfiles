@@ -371,7 +371,8 @@ JQ_PROG=$(
     | [ $E[] | select(.value.kind == "tool" and .value.name == "ExitPlanMode" and .value.ts >= "2026-11-10T18:48") ] as $plans
     | select(($plans | length) > 0)
     | $plans[0].value as $p
-    | select(($ev | any(.[]; .kind == "tool" and .name == "Skill" and (.text | test("maker-checker")) and .ts < $p.ts)) | not)
+    | select(($ev | any(.[]; .kind == "tool" and ((.name == "Skill" and (.text | test("maker-checker"))) or (.name == "Bash" and (.text | test("run-checker")))) and .ts < $p.ts)) | not)
+    | select(($p.text | test("(?i)maker-checker[^\\n]*skipped")) | not)
     | ["WARN", "plan-unreviewed", "\(where($p)): the first plan of the session was shown before any maker-checker round"] | @tsv ),
 
   # AGENTS.md (Plans, since 2026-12-01): a maker-checker round runs again when my feedback changes the plan by more than a detail.
