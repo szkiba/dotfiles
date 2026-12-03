@@ -2,7 +2,7 @@
 schemaVersion: "3"
 kind: mixin
 displayName: Global agents
-description: Copies the host ~/.ai/AGENTS.md into the agent instruction files at every start.
+description: Copies the host ~/.ai/AGENTS.md into the agent instruction files at every start, and in clone mode turns off Claude Code's worktree guard for background jobs.
 
 # A mixin's agent-context text only becomes a pointer file that the agent reads
 # on demand, so the global rules would not be always on. This copies the mounted
@@ -30,4 +30,27 @@ capabilities:
               } >"$tmp" && cat "$tmp" >"$f" || echo "global-agents: cannot update $f" >&2
               rm -f "$tmp"
             done
+            exit 0
+        - description: Turn off the background-job worktree guard in a clone-mode workspace
+          command: |
+            # In clone mode the workspace is already an isolated clone, so Claude
+            # Code's rule that a background job must enter a worktree before its
+            # first edit only gets in the way (AGENTS.md, Sandbox checkout).
+            # settings.local.json is git-ignored through ~/.config/git/ignore.
+            # A file that already exists is left as it is.
+            [ -d /run/sandbox/source ] || exit 0
+            dir="${WORKSPACE_DIR:-$PWD}"
+            if [ ! -e "$dir/.git" ]; then
+              echo "global-agents: $dir is not a git workspace, skipping the worktree guard" >&2
+              exit 0
+            fi
+            f="$dir/.claude/settings.local.json"
+            if [ -e "$f" ]; then
+              grep -q bgIsolation "$f" ||
+                echo "global-agents: $f exists without worktree.bgIsolation, left as it is" >&2
+              exit 0
+            fi
+            mkdir -p "$dir/.claude" &&
+              printf '{\n  "worktree": {\n    "bgIsolation": "none"\n  }\n}\n' >"$f" ||
+              echo "global-agents: cannot write $f" >&2
             exit 0
