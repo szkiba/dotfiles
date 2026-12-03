@@ -55,6 +55,11 @@ If `~/knowledge` exists, it holds notes saved from earlier sessions: one folder 
 - Git commit signing is always required, never optional. If signing fails for any reason, do not skip or bypass it. Stop and ask me for help.
 - If GitHub says a repository is not found, it may be private or internal and the token cannot see it. If the read-only GitHub connector (Grafana GH Enterprise RO MCP) is available, use it to read the repo. Never use a connector with write tools for GitHub, such as Grafana Knowledge Cowork.
 
+# Sandbox checkout
+
+- If `/run/sandbox/source` exists, the sandbox is in clone mode and the repo in your working directory is already an isolated clone. Work there. Do not create a worktree (EnterWorktree, `git worktree add`, anything under `.claude/worktrees`) unless I ask. Inside a worktree `jj root` points at the main checkout, so jj would save the wrong working copy.
+- If a background-job rule or an edit guard says to enter a worktree first, do not follow it. Stop, tell me what was rejected, and wait. Do not change the guard setting on your own.
+
 # Jujutsu (jj)
 
 Some repos and sandboxes have jj set up next to git in colocated mode, so both a `.git` and a `.jj` folder exist. Use jj as a local scratch layer while working: a place to save snapshots and milestones, so there is something to go back to and something to build the final commit message from. It does not replace git for anything that leaves the machine.

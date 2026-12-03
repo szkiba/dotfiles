@@ -409,6 +409,9 @@ JQ_PROG=$(
           ["FAIL", "attribution", "\(where($e)): \($e.name) call contains an AI attribution line: `\($e.text | around(attribution))`"] | @tsv else empty end ),
       ( if $e.name == "Bash" and ($e.text | test(signing_bypass)) and ($e.text | test(fixture) | not) then
           ["WARN", "signing-bypass", "\(where($e)): command turns off or changes commit signing: `\($e.text | around(signing_bypass))`, fine in a throwaway clone, not in the real repo"] | @tsv else empty end ),
+      # AGENTS.md (Sandbox checkout, since 2026-12-04): no worktree in a clone sandbox unless asked.
+      ( if $e.ts >= "2026-12-04" and ($e.name == "EnterWorktree" or ($e.name == "Bash" and ($e.text | test(gitsub("worktree\\s+add"))) and ($e.text | test("\\.claude/worktrees")))) then
+          ["WARN", "worktree", "\(where($e)): \($e.name) \($e.text | snip(60)), check that the user asked for a worktree"] | @tsv else empty end ),
       ( if $e.name == "Bash" and ($e.text | test(gitsub("commit"))) and ($e.text | test(fixture) | not) and (approved($i) | not) then
           ["WARN", "commit-approval", "\(where($e)): `\($e.text | around(gitsub("commit")))`, check that the exact message was shown and approved first (after prompt \"\(prevprompt($i))\")"] | @tsv else empty end ),
       ( ( if $e.name == "Bash" and ($e.text | test(outbound)) then ($e.text | around(outbound))
