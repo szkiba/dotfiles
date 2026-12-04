@@ -27,7 +27,7 @@ Also needed:
 
 ## When to use it
 
-Use it for a plan, spec or design before a non-trivial implementation, for a document before it is shared, and for a diff before committing. Do not use it for trivial changes. Run up to two rounds on your own, a second one only if the first led to non-trivial fixes. On a big or difficult change, keep going as long as the last round had a confirmed Blocker or Major finding, up to five rounds in total, and ask before a sixth. On ordinary work, do not start a third round without asking: if the second round still has confirmed Blocker or Major findings, report them and let the user decide whether to continue.
+Use it for a plan, spec or design before a non-trivial implementation, for a document before it is shared, and for a diff before committing. Do not use it for trivial changes. Run up to two rounds on your own, a second one only if the first led to non-trivial fixes. On a big or difficult change, keep going as long as the last round had a confirmed Blocker or Major finding, up to five rounds in total, and ask before a sixth. Stop earlier when a confirmed Blocker or Major is the same kind of problem as one from the round before, in a new form: that is a design question, not a bug. Do not fix it again. Write it up as a question with options and a recommendation, ask the user, and start the next round only after the answer. On ordinary work, stop after two rounds and report any confirmed Blocker or Major findings that remain, so the user decides whether to continue.
 
 ## Files
 
@@ -83,7 +83,6 @@ Skip it for trivial changes, as with the checker.
 
 ## Notes
 
-- Treat the checker's output as input, not as truth. It can be wrong, and it can raise issues that were already there before the change.
 - Keep the plan or change in one place and sync copies, so the checker always reads the current version.
 - Leave the review files in `.ai/maker-checker/`. A later round reads the earlier ones, and nothing needs cleaning up because git ignores the folder.
 - The checker has no memory between reviews. Anything it needs from an earlier round has to be in the request or in the files the request names.
