@@ -93,7 +93,7 @@ Some repos and sandboxes have jj set up next to git in colocated mode, so both a
 
 # Commit messages and PR descriptions and issue description
 
-- Keep them short. Write like a human would, with just the relevant information, not your full working context.
+- Keep them short. Write like a human would, with just the relevant information, not your full working context. Focus on why the change was made, not on what the diff already shows.
+- Leave out how the work was done: no reviews, review rounds, checkers or other agents, even in plain words like "reviewed twice".
 - Do not add a "Test Plan" heading or section to a PR description. It looks AI generated and is usually redundant.
 - Do not list every changed file as a bullet. Summarize the intent instead.
-- Focus on why the change was made, not a restatement of what the diff already shows.

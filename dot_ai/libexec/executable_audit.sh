@@ -163,7 +163,7 @@ cmd_repo() {
 			else
 				range="$b..@-"
 			fi
-			jj_ log -r "($range) & empty() & ~description(regex:\"\\\\AGoal: \") ~ @" --no-graph -T 'commit_id.short(8) ++ "\n"' >"$tmp/emptysnaps"
+			jj_ log -r "($range) & empty() & ~description(regex:\"\\\\AGoal: \") ~ @ ~ merges()" --no-graph -T 'commit_id.short(8) ++ "\n"' >"$tmp/emptysnaps"
 			while IFS= read -r c; do
 				[ -n "$c" ] && finding WARN empty-snapshot "commit $c in $b is empty, jj commit was run with no changes"
 			done <"$tmp/emptysnaps"
@@ -444,7 +444,7 @@ JQ_STATS=$(
 	cat <<'EOF'
 # A prompt that starts like a correction or says that something was missed.
 # Most hits are not corrections, the one reading them decides.
-def corr: "(?i)(?:^\\s*(?:no|nope|nah|stop|wait|hold on|don.?t|do not|never|wrong|not that|not what|that.?s (?:not|wrong)|this is wrong|i said|i asked|i told|i meant|i already|why did you|why are you|why do you|why would you|you (?:should|shouldn.?t|did not|didn.?t|forgot|missed|ignored|keep)|instead|revert|undo|actually|incorrect|again)\\b|\\b(?:as i said|i already (?:told|said|asked)|i didn.?t ask|not what i (?:asked|wanted|meant)|you forgot|you missed|you ignored|that.?s not what|still (?:not|wrong|fails|failing|broken)|redo|do it again|try again|are you (?:working|there|stuck)|did you (?:hang|freeze)))";
+def corr: "(?i)(?:^\\s*(?:no|nope|nah|stop|wait|hold on|don.?t|do not|never|wrong|not that|not what|that.?s (?:not|wrong)|this is wrong|i said|i asked|i told|i meant|i already|why did you|why are you|why do you|why would you|you (?:should|shouldn.?t|did not|didn.?t|forgot|missed|ignored|keep)|instead|revert|undo|actually|incorrect|again)\\b|\\b(?:as i said|i already (?:told|said|asked)|i didn.?t ask|not what i (?:asked|wanted|meant)|you forgot|you missed|you ignored|that.?s not what|still (?:not|wrong|fails|failing|broken)|redo|do it again|try again|please (?:do not|don.?t|stop|never)|it would be (?:better|advisable|good|best|nicer) (?:if|to)|are you (?:working|there|stuck)|did you (?:hang|freeze)))";
 def denied: "(?i)permission[^.]{0,60}denied|want to proceed|tool use was rejected|denied by the";
 def cresults: select(.type == "user") | blocks[] | select(.type == "tool_result")
   | {err: (.is_error == true), id: .tool_use_id,

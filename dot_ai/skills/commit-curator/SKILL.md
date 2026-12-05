@@ -14,7 +14,7 @@ description: >
 
 The milestone snapshots record the order the work happened in. The commits the user keeps should follow the logical units of the change instead. This skill regroups the snapshots into those commits and, if asked, into stacked branches. It works only in jj. In a colocated repo the jj commits are git commits and jj bookmarks are git branches, so nothing has to be replayed into git. Signing is the last step, after the review.
 
-Everything stays local: never push, never use `gh`, never open a PR. The rules in AGENTS.md apply in full, so the user approves the exact messages before the commits are signed.
+Everything stays local: never push, never use `gh`. The rules in AGENTS.md apply in full: the user approves the plan with the exact messages before you build any commit, even a single one, and again before they are signed.
 
 ## Before you start
 
