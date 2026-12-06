@@ -105,6 +105,15 @@ BEGIN { RS = "\036"; FS = "\037" }
 					r = P[4]; sub(/[^0-9-].*$/, "", r)
 					if (index(r, "-")) { split(r, R, "-"); from = R[1]; to = R[2] } else { from = r; to = r }
 					print "REVIEW\t" short "\t" P[2] "\t" from "\t" to
+				} else if (L[i] ~ /-review-(\{[0-9,]+\}|[0-9]+)/) {
+					# the form agents write: <topic>-review-2 or <topic>-review-{1,2,3}
+					s = L[i]
+					while (match(s, /[A-Za-z0-9._-]+-review-(\{[0-9,]+\}|[0-9]+)/)) {
+						t = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+						p = index(t, "-review-"); topic = substr(t, 1, p - 1); nums = substr(t, p + 8)
+						gsub(/[{}]/, "", nums); cnt = split(nums, N, ",")
+						for (j = 1; j <= cnt; j++) print "REVIEW\t" short "\t" topic "\t" N[j] "\t" N[j]
+					}
 				} else if (L[i] !~ /^Review: user/)
 					print "REVIEWFMT\t" short "\t" L[i]
 			}
@@ -218,7 +227,7 @@ cmd_repo() {
 	nsig=$(grep -c . "$tmp/ids-sig")
 	vcs=git
 	[ -z "$have_jj" ] || vcs="jj and git"
-	report "$root with $vcs: $nmsg unpushed commits, $nsig of them on publishable branches, $nsnap milestone chains, $nreview Review lines"
+	report "$root with $vcs: $nmsg unpushed commits, $nsig of them on publishable branches, $nsnap milestone chains, $nreview reviewed rounds"
 }
 
 # ---------------------------------------------------------- transcripts mode
