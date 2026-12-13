@@ -24,33 +24,13 @@ priority, and avoids storing a stale user.signingkey in ~/.gitconfig.
 [init]
 	defaultBranch = main
 
-{{- if lookPath "gh" }}
-# Credential helpers
-[credential "https://github.com"]
-	helper = !gh auth git-credential
-
-[credential "https://gist.github.com"]
-	helper = !gh auth git-credential
-
-# Rewrite SSH to HTTPS for repositories
-[url "https://github.com/"]
-	insteadOf = git@github.com:
-	insteadOf = ssh://git@github.com/
-
-# Rewrite SSH to HTTPS for Gists
-[url "https://gist.github.com/"]
-	insteadOf = git@gist.github.com:
-	insteadOf = ssh://git@gist.github.com/
-{{- else }}
-
-# Rewrite HTTPS to SSH for repositories
+# Git over ssh. ssh picks the key (see ~/.ssh/config.d/github): the TPM key of
+# this laptop when it exists, else the keys of the ssh agent (FIDO2).
 [url "git@github.com:"]
 	insteadOf = https://github.com/
 
-# Rewrite HTTPS to SSH for Gists
 [url "git@gist.github.com:"]
 	insteadOf = https://gist.github.com/
-{{- end }}
 
 [gpg]
 	format = ssh
