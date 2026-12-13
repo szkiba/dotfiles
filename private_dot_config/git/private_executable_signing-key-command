@@ -1,4 +1,24 @@
 #!/bin/sh
+#
+# Pick the SSH key that git should use to sign commits and tags.
+#
+# Git runs this as gpg.ssh.defaultKeyCommand (see dot_gitconfig.tmpl). It
+# prints one line, "key::<public key>", and git then asks ssh-agent to sign
+# with that key. The private key never leaves the agent.
+#
+# The key is the first one in the allowed_signers file that the agent also
+# holds, so the order of that file sets which key wins when several are
+# loaded. This keeps signing on a key that git can verify later, and avoids
+# signing with whatever key happens to be first in the agent.
+#
+# Usage: signing-key-command [ALLOWED_SIGNERS]
+#
+#   ALLOWED_SIGNERS  Path to the allowed_signers file.
+#                    Default: ~/.config/git/allowed_signers
+#
+# Exits 0 and prints the key when a match is found. Exits 1, printing
+# nothing, when the file is not readable, the agent has no keys or is not
+# running, or no agent key is listed in the file.
 
 set -eu
 
@@ -6,14 +26,22 @@ allowed_signers=${1:-"$HOME/.config/git/allowed_signers"}
 
 [ -r "$allowed_signers" ] || exit 1
 
+# List the public keys in the agent. A missing or empty agent is not an
+# error in itself, so ssh-add failures are ignored and handled just below.
 agent_keys=$(ssh-add -L 2>/dev/null || true)
 [ -n "$agent_keys" ] || exit 1
 
+# The awk program reads two inputs: the agent keys from stdin ("-") first,
+# then the allowed_signers file.
 printf '%s\n' "$agent_keys" | awk '
   BEGIN {
     found = 0
   }
 
+  # First input (agent keys). NR == FNR holds only while reading stdin.
+  # Each line looks like "<type> <base64 key> <comment>". Remember
+  # "<type> <base64 key>" as the lookup key. Certificates are skipped,
+  # because allowed_signers lists plain public keys.
   NR == FNR {
     if ($1 ~ /^(ssh-|ecdsa-|sk-)/ && $0 !~ /-cert-/) {
       agent[$1 " " $2] = 1
@@ -21,15 +49,21 @@ printf '%s\n' "$agent_keys" | awk '
     next
   }
 
+  # Second input (allowed_signers). Skip blank lines and comments.
   /^[[:space:]]*(#|$)/ {
     next
   }
 
+  # A line looks like "<principals> [options] <type> <base64 key> [comment]".
+  # The number of options varies, so scan for the first field that looks
+  # like a key type and take the next field as the key itself.
   {
     for (i = 1; i <= NF; i++) {
       if ($i ~ /^(ssh-|ecdsa-|sk-)/ && (i + 1) <= NF) {
         key = $i " " $(i + 1)
         if (key in agent) {
+          # Print the key and any comment after it. "exit" jumps to END,
+          # which turns the found flag into the exit status.
           out = $i " " $(i + 1)
           for (j = i + 2; j <= NF; j++) {
             out = out " " $j
@@ -38,6 +72,8 @@ printf '%s\n' "$agent_keys" | awk '
           found = 1
           exit 0
         }
+        # Only the first key type on a line counts. Stop here so that
+        # words in the comment are not mistaken for another key.
         break
       }
     }
