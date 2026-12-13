@@ -6,7 +6,7 @@
 #   github-publish [--check] [--no-prepare] [--ssh] [--remote <remote>] [--head-owner <owner>] [-h|--help] [<sandbox-remote>]
 #
 # Run it from the repo on the host, in a terminal that is not inside nono or a
-# sandbox, so that gh (with its 1Password login), git and ssh all work.
+# sandbox, so that gh (with its login), git and ssh all work.
 #
 # What it does:
 #   1. runs the prepare helper, which copies the new request files out of the sandbox

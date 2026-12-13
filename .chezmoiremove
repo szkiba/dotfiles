@@ -16,3 +16,4 @@
 .config/nono/profiles/audit.json
 .local/bin/add-tpm-keys.sh
 .config/autostart/add-tpm-keys.desktop
+.local/wrappers/gh

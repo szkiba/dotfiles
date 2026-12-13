@@ -26,20 +26,11 @@ priority, and avoids storing a stale user.signingkey in ~/.gitconfig.
 
 {{- if lookPath "gh" }}
 # Credential helpers
-{{ if and (lookPath "op") (output "sh" "-c" "op plugin list 2>/dev/null | grep -q '^gh\\s' && echo yes || true" | trim | eq "yes") -}}
-
-[credential "https://github.com"]
-	helper = !op plugin run -- gh auth git-credential
-
-[credential "https://gist.github.com"]
-	helper = !op plugin run -- gh auth git-credential
-{{- else }}
 [credential "https://github.com"]
 	helper = !gh auth git-credential
 
 [credential "https://gist.github.com"]
 	helper = !gh auth git-credential
-{{- end }}
 
 # Rewrite SSH to HTTPS for repositories
 [url "https://github.com/"]
