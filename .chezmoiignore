@@ -1,5 +1,6 @@
 install.sh
 test-prompt.sh
+update-allowed-signers.sh
 
 # Docker Sandboxes config, only where sbx is installed
 {{ if not (lookPath "sbx") -}}
