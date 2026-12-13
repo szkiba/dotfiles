@@ -10,9 +10,9 @@
 # script stops if the fetched branch is no longer at that commit. --remote is
 # the remote to push to (default origin). --head-owner is for a fork: the PR
 # head becomes <owner>:<branch>. --ssh pushes over ssh to ssh.github.com on port
-# 443, with the keys of the ssh agent, instead of the URL of the remote (https
-# and the gh token by default). The repo name comes from the URL of the remote.
-# Reading the remote and the PR stay on https and gh.
+# 443, with the keys of the ssh agent, instead of the URL of the remote (which
+# the gitconfig turns into ssh by default). The repo name comes from the URL of
+# the remote. Reading the remote follows the gitconfig, and the PR goes through gh.
 #
 # Without --go nothing is written anywhere. It runs the checks it can, then
 # prints the plan, the exact title and description, and the commands to paste
