@@ -19,3 +19,6 @@ devbox.lock
 
 # Personal Jujutsu (jj) metadata
 .jj/
+
+# Claude Code internal folder (cc-writes), not meant for the repo
+**/.claude/.cc-writes/
