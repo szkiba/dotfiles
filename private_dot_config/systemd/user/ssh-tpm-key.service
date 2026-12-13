@@ -1,0 +1,14 @@
+# Create this machine's TPM sealed SSH key at login when it is missing.
+# ssh-tpm-agent.service waits for this unit (see its override.conf), so the
+# agent never starts before the key exists.
+[Unit]
+Description=Create the TPM sealed SSH key of this machine if it is missing
+ConditionPathExists=/dev/tpmrm0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%h/.local/bin/ensure-tpm-key
+
+[Install]
+WantedBy=default.target

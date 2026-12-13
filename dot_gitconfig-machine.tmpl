@@ -30,7 +30,7 @@ fails when the agent or the key is missing. Nothing here prompts for a
 	allowedSignersFile = ~/.config/git/allowed_signers_machine
 
 [user]
-	signingkey = {{ .chezmoi.homeDir }}/.ssh/key-tpm-{{ .chezmoi.hostname }}.pub
+	signingkey = {{ .chezmoi.homeDir }}/.ssh/tpm/host/{{ .chezmoi.hostname }}.pub
 
 [commit]
 	gpgsign = true

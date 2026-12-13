@@ -23,12 +23,12 @@
       "$HOME/.config/git",
       "$HOME/.config/jj",
       "$HOME/.local/wrappers",
-      "$HOME/.ssh/key-tpm-*.pub",
+      "$HOME/.ssh/tpm/host/*.pub",
       "$HOME/knowledge",
       "/hub/all"
     ],
     "bypass_protection": [
-      "$HOME/.ssh/key-tpm-*.pub"
+      "$HOME/.ssh/tpm/host/*.pub"
     ],
     "read_file": [
       "$HOME/.gitconfig-machine",

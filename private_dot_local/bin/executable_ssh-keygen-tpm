@@ -5,7 +5,7 @@
 set -eu
 
 sock="/run/user/$(id -u)/ssh-tpm-agent.sock"
-key="$HOME/.ssh/key-tpm-$(hostname -s).pub"
+key="$HOME/.ssh/tpm/host/$(hostname -s).pub"
 
 if [ ! -S "$sock" ] || [ ! -f "$key" ]; then
   echo "ssh-keygen-tpm: TPM agent socket or key not available ($sock, $key)" >&2

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Make sure this machine has its own TPM sealed SSH key.
+#
+# Creates ~/.ssh/tpm/host when it is missing, then creates
+# ~/.ssh/tpm/host/<hostname>.tpm and its .pub when the .tpm file is missing:
+# ECDSA 256, no passphrase, comment "tpm_<hostname>". Does nothing when the key
+# already exists, so it is safe to run on every login.
+#
+# ssh-tpm-agent reads ~/.ssh/tpm only when it starts, so this has to run before
+# the agent. The ssh-tpm-key.service unit takes care of that.
+
+set -eu
+
+# Everything this script creates is private to the user.
+umask 077
+
+host=$(hostname -s)
+dir="$HOME/.ssh/tpm/host"
+key="$dir/$host"
+
+mkdir -p "$dir"
+
+if [ -e "$key.tpm" ]; then
+  exit 0
+fi
+
+# ssh-tpm-keygen cannot be told "no passphrase" on the command line: "-N ''"
+# counts as not given, so it asks. With stdin from /dev/null the question gets
+# an empty answer, which is what we want. The exception is when stdout is not a
+# terminal (systemd) and a graphical session is around: then it opens an
+# ssh-askpass dialog instead. Turn that off.
+export SSH_ASKPASS_REQUIRE=never
+
+echo "ensure-tpm-key: creating $key.tpm"
+ssh-tpm-keygen -t ecdsa -b 256 -C "tpm_$host" -f "$key" </dev/null

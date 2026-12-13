@@ -29,6 +29,13 @@ test-prompt.sh
 .ssh/*.key
 !.ssh/*.pub
 
+# TPM sealed keys: bound to one machine's TPM, so there is no point in
+# managing them. Keep only the public key of the machine itself.
+.ssh/tpm/**
+!.ssh/tpm
+!.ssh/tpm/host
+!.ssh/tpm/host/*.pub
+
 # machine-specific + leaks hosts you've connected to
 .ssh/known_hosts
 .ssh/known_hosts.old
