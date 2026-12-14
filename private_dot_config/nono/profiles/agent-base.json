@@ -31,9 +31,7 @@
       "$HOME/.ssh/tpm/host/*.pub"
     ],
     "read_file": [
-      "$HOME/.gitconfig-machine",
-      "$HOME/.config/gh/config.yml",
-      "$HOME/.config/gh/hosts.yml"
+      "$HOME/.gitconfig-machine"
     ],
     "unix_socket": [
       "$XDG_RUNTIME_DIR/gcr/ssh",
@@ -41,20 +39,6 @@
     ]
   },
   "network": {
-    "credentials": ["github-api"],
-    "custom_credentials": {
-      "github-api": {
-        "upstream": "https://api.github.com",
-        "credential_key": "op://GitHub/szkiba/token",
-        "env_var": "GH_TOKEN",
-        "inject_mode": "header",
-        "inject_header": "Authorization",
-        "credential_format": "token {}",
-        "endpoint_rules": [
-          { "method": "GET", "path": "/**" }
-        ]
-      }
-    },
     "allow_domain": [
       "github.com",
       "api.github.com",
@@ -68,5 +52,10 @@
       "pypi.org",
       "files.pythonhosted.org"
     ]
+  },
+  "environment": {
+    "set_vars": {
+      "SSH_AUTH_SOCK": "$XDG_RUNTIME_DIR/ssh-tpm-agent.sock"
+    }
   }
 }

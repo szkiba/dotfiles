@@ -8,6 +8,23 @@
 #                       namespace restriction blocks that helper, and with it the
 #                       sandbox never starts. Unix sockets are not limited.
 #   allowedDomains "*"  no network limits for now.
+#   denyRead            ~/.config/gh and the session bus socket stay unreadable for
+#                       sandboxed commands. The gh token is in the keyring, which is
+#                       reached through the bus, and allowAllUnixSockets leaves every
+#                       socket open, so the bus has to be denied by path. A side
+#                       effect: commands the agent runs that talk to the session
+#                       bus (notify-send, secret-tool, gdbus) do not work. The
+#                       desktop notifications that Claude itself sends do not run
+#                       through the Bash tool, so they are not affected.
+#   permissions.deny    the gh CLI is off for the agent: plain gh, and any path that
+#                       ends in /bin/gh (the Homebrew, system and user copies). It
+#                       does not catch a copy of the binary somewhere else, or gh
+#                       behind another command (command gh, env gh, bash -c). This
+#                       is a guardrail, not a boundary: the token itself must stay
+#                       out of reach.
+#   env.SSH_AUTH_SOCK   the ssh-tpm-agent socket, as in the nono profiles and the
+#                       sbx sandboxes. That agent also serves the keyring keys.
+#                       Computed here, so the user id is not hard coded.
 #
 # The nono shortcut (nono as claude) turns the sandbox off again with --settings,
 # because bubblewrap cannot run inside nono.
@@ -18,9 +35,14 @@ fi
 
 in=$(cat)
 [ -n "$in" ] || in='{}'
-printf '%s\n' "$in" | jq '
+run="/run/user/$(id -u)"
+sock="$run/ssh-tpm-agent.sock"
+printf '%s\n' "$in" | jq --arg sock "$sock" --arg bus "$run/bus" '
   .sandbox.enabled = true
   | .sandbox.failIfUnavailable = true
   | .sandbox.network.allowAllUnixSockets = true
   | .sandbox.network.allowedDomains = (((.sandbox.network.allowedDomains // []) + ["*"]) | unique)
+  | .sandbox.filesystem.denyRead = (((.sandbox.filesystem.denyRead // []) + ["~/.config/gh", $bus]) | unique)
+  | .permissions.deny = (((.permissions.deny // []) + ["Bash(gh)", "Bash(gh *)", "Bash(*/bin/gh)", "Bash(*/bin/gh *)"]) | unique)
+  | .env.SSH_AUTH_SOCK = $sock
 '

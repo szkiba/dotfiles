@@ -19,9 +19,9 @@ args:
       - [[ .github_user ]]
     description: "GitHub owner of the sandbox"
 
-agent: sbx-kit-claude
+agent: claude
 kits:
-  - docker.io/docker/sbx-kit-claude:latest
+  - docker.io/sbx/claude:latest
   - docker.io/sbx/codex-mixin:latest
   - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/global-agents
   - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/openspec
@@ -68,12 +68,8 @@ env:
 # ???
 # sbx secret set anthropic
 #
-# gh
-# sbx secret set github --ref 'op://GitHub/cli/token'
-
-#secrets:
-#  github:
-#    ref: op://GitHub/cli/token
+# No GitHub token goes into a sandbox, so do not set a github secret. The gh
+# CLI is removed from the sandbox too (kits/global-agents).
 
 # skills
 # sbx skills add Fission-AI/OpenSpec

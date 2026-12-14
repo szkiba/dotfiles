@@ -121,19 +121,24 @@ case $1 in
     # let nono be the boundary. --no-daemon keeps codex from using the shared
     # background server, which runs outside nono. Approvals stay on. Codex
     # rejects a repeated flag, so each default is added only if it was not
-    # given.
+    # given. The config.toml of the user selects a permission profile (see
+    # modify_private_config.toml) that is Codex's own sandbox, so the profile is
+    # switched to the built-in one without a sandbox as well, whatever the
+    # --sandbox flag does when both are set.
     if [ "$agent" = codex ]; then
-      have_daemon= have_sandbox= have_approval=
+      have_daemon= have_sandbox= have_approval= have_perms=
       for a in "$@"; do
         case $a in
           --no-daemon) have_daemon=1 ;;
           -s|--sandbox|--sandbox=*) have_sandbox=1 ;;
           -a|--ask-for-approval|--ask-for-approval=*) have_approval=1 ;;
+          default_permissions=*|--config=default_permissions=*) have_perms=1 ;;
         esac
       done
       defaults=()
       [ -n "$have_daemon" ] || defaults+=(--no-daemon)
       [ -n "$have_sandbox" ] || defaults+=(--sandbox danger-full-access)
+      [ -n "$have_perms" ] || defaults+=(-c 'default_permissions=":danger-full-access"')
       [ -n "$have_approval" ] || defaults+=(--ask-for-approval on-request)
       set -- "${defaults[@]}" "$@"
     fi

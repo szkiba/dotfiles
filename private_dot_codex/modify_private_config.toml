@@ -1,29 +1,79 @@
 #!/bin/sh
 # Turn on Codex's native sandbox and keep everything else Codex saved in
-# config.toml (trusted projects, plugins, marketplaces). Two settings are managed:
+# config.toml (trusted projects, plugins, marketplaces). Managed settings:
 #
 #   sandbox_mode = "workspace-write"             top-level, must stay above the
-#                                                first [table]
+#                                                first [table]. Kept for versions
+#                                                without permission profiles.
+#   default_permissions = "agent"                top-level too: use the profile
+#                                                below.
 #   [sandbox_workspace_write] network_access = true   no network limits for now
 #
+# and one block at the end of the file, between the BEGIN and END marker lines,
+# that is replaced on every apply:
+#
+#   [permissions.agent]     the built-in :workspace profile, plus
+#     filesystem            ~/.config/gh and the session bus socket denied. The
+#                           gh token is in the keyring, not in that folder, and
+#                           the keyring is reached through the session bus, so
+#                           the bus is the denial that matters. A side effect:
+#                           systemctl --user does not work for the agent.
+#     network               on with no limits for now. With the network on,
+#                           Codex lets commands connect to any unix socket, which
+#                           is why the bus has to be denied by path.
+#   [shell_environment_policy.set]   SSH_AUTH_SOCK is the ssh-tpm-agent socket, as
+#                           in the nono profiles and the sbx sandboxes. The agent
+#                           also serves the keyring keys. Paths are computed here,
+#                           so the user id is not hard coded.
+#
 # Codex has no silent fallback: if bwrap cannot start, the command errors.
-# The nono shortcut (nono as codex) overrides both with --sandbox danger-full-access.
-awk '
+# The nono shortcut (nono as codex) turns the profile off again with
+# -c default_permissions=":danger-full-access" and --sandbox danger-full-access.
+run="/run/user/$(id -u)"
+sock="$run/ssh-tpm-agent.sock"
+awk -v sock="$sock" -v bus="$run/bus" '
+  # Blank lines are held back, so the block can be replaced without piling up
+  # blank lines on every run, and trailing blank lines are dropped.
+  function out(s) {
+    if (s == "") { nblank++; return }
+    while (nblank > 0) { print ""; nblank-- }
+    print s
+  }
   BEGIN { top_done = 0; intable = 0; in_sww = 0; sww_seen = 0; na_done = 0
-          top_line = "sandbox_mode = \"workspace-write\"" }
+          skip = 0; nblank = 0
+          top_line = "sandbox_mode = \"workspace-write\"\ndefault_permissions = \"agent\"" }
+  /^# BEGIN chezmoi managed/ { skip = 1 }
+  skip { if ($0 ~ /^# END chezmoi managed/) skip = 0; next }
   /^\[/ {
-    if (in_sww && !na_done) { print "network_access = true"; na_done = 1 }
-    if (!top_done) { print top_line; print ""; top_done = 1 }
+    if (in_sww && !na_done) { out("network_access = true"); na_done = 1 }
+    if (!top_done) { out(top_line); out(""); top_done = 1 }
     intable = 1
     in_sww = ($0 ~ /^\[sandbox_workspace_write\][ \t]*(#.*)?$/)
     if (in_sww) sww_seen = 1
   }
-  !intable && /^sandbox_mode[ \t]*=/ { if (!top_done) { print top_line; top_done = 1 } next }
-  in_sww && /^network_access[ \t]*=/ { if (!na_done) { print "network_access = true"; na_done = 1 } next }
-  { print }
+  !intable && /^(sandbox_mode|default_permissions)[ \t]*=/ { if (!top_done) { out(top_line); top_done = 1 } next }
+  in_sww && /^network_access[ \t]*=/ { if (!na_done) { out("network_access = true"); na_done = 1 } next }
+  { out($0) }
   END {
-    if (!top_done) print top_line
-    if (in_sww && !na_done) print "network_access = true"
-    if (!sww_seen) { print ""; print "[sandbox_workspace_write]"; print "network_access = true" }
+    if (!top_done) out(top_line)
+    if (in_sww && !na_done) out("network_access = true")
+    if (!sww_seen) { out(""); out("[sandbox_workspace_write]"); out("network_access = true") }
+    nblank = 0
+    print ""
+    print "# BEGIN chezmoi managed: permission profile agent (modify_private_config.toml)"
+    print "[permissions.agent]"
+    print "extends = \":workspace\""
+    print ""
+    print "[permissions.agent.filesystem]"
+    print "\"~/.config/gh\" = \"deny\""
+    print "\"" bus "\" = \"deny\""
+    print ""
+    print "[permissions.agent.network]"
+    print "enabled = true"
+    print "mode = \"full\""
+    print ""
+    print "[shell_environment_policy.set]"
+    print "SSH_AUTH_SOCK = \"" sock "\""
+    print "# END chezmoi managed"
   }
 '

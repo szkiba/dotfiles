@@ -1,0 +1,8 @@
+# The gh CLI is off for the agent, by name and by the usual install paths. This
+# only makes the command fail early with a clear reason. It is a guardrail, not a
+# boundary: the token must stay out of reach as well.
+prefix_rule(
+    pattern = [["gh", "/home/linuxbrew/.linuxbrew/bin/gh", "/usr/bin/gh", "/usr/local/bin/gh"]],
+    decision = "forbidden",
+    justification = "The gh CLI is not allowed for agents.",
+)

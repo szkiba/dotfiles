@@ -2,10 +2,17 @@
 schemaVersion: "3"
 kind: mixin
 displayName: OpenSpec
-description: Installs the OpenSpec CLI (npm package @fission-ai/openspec) at a pinned version.
+description: Installs the OpenSpec CLI from its GitHub release binary at a pinned version, checked against the release SHA256SUMS. It needs no Node.js.
 
 # CLI only. The openspec-* skills come from the shared sbx skills store
 # (sbx skills add Fission-AI/OpenSpec), not from this kit.
+#
+# The claude kit is built on Docker Hardened Images, which ship no node or npm,
+# and recent OpenSpec versions need a newer Node than the distro has. The release
+# binary has Node built in. The glibc build is used, not the musl one: the musl
+# build needs the musl loader and libstdc++, which this Debian based image lacks,
+# so it fails to start with "not found". The glibc build needs glibc 2.17 or
+# newer and nothing else.
 args:
   version:
     default: "1.16.0"
@@ -16,12 +23,46 @@ capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
       install:
-        - description: Install the OpenSpec CLI with npm
-          # Install hooks run with a stripped environment, so npm does not see the
-          # image's global prefix. ~/.local/bin is on the agent's PATH. A failed
-          # install fails the sandbox create on purpose.
+        - description: Install the OpenSpec CLI from the GitHub release
+          # ~/.local/bin is on the agent's PATH. A failed install fails the
+          # sandbox create on purpose. The tarball is searched for an executable
+          # named openspec at its top or one folder down, and the create fails
+          # with a clear message if there is none.
           user: "1000"
           command: |
             set -e
-            npm install -g --prefix "$HOME/.local" "@fission-ai/openspec@${{ kit.args.version }}"
+            case "$(uname -m)" in
+              x86_64) arch=x64 ;;
+              aarch64 | arm64) arch=arm64 ;;
+              *) echo "openspec: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+            esac
+            v="${{ kit.args.version }}"
+            asset="openspec-linux-$arch.tar.gz"
+            url="https://github.com/Fission-AI/OpenSpec/releases/download/v$v"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL -o "$tmp/$asset" "$url/$asset"
+            curl -fsSL -o "$tmp/SHA256SUMS" "$url/SHA256SUMS"
+            want=$(grep -F "$asset" "$tmp/SHA256SUMS" | cut -d' ' -f1)
+            have=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+            if [ -z "$want" ] || [ "$want" != "$have" ]; then
+              echo "openspec: checksum of $asset is missing or does not match SHA256SUMS" >&2
+              exit 1
+            fi
+            mkdir "$tmp/x"
+            tar -xzf "$tmp/$asset" -C "$tmp/x"
+            bin=
+            for f in "$tmp/x/openspec" "$tmp/x"/*/openspec; do
+              if [ -f "$f" ]; then
+                bin=$f
+                break
+              fi
+            done
+            if [ -z "$bin" ]; then
+              echo "openspec: no file named openspec in $asset" >&2
+              exit 1
+            fi
+            mkdir -p "$HOME/.local/bin"
+            cp "$bin" "$HOME/.local/bin/openspec"
+            chmod 755 "$HOME/.local/bin/openspec"
             "$HOME/.local/bin/openspec" --version

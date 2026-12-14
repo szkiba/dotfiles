@@ -2,23 +2,33 @@
 schemaVersion: "3"
 kind: mixin
 displayName: SSH agent
-description: Forwards the host SSH agent into the sandbox, limited to signing git commits.
+description: Forwards the host SSH agent into the sandbox, limited to signing git commits and logging in to github.com.
 
 # Agent forwarding is on by default in the daemon (ssh.agentForwardingEnabled),
-# but a v3 kit has to ask for the socket, or nothing is forwarded. The host
-# client needs SSH_AUTH_SOCK set when it creates or starts the sandbox. Private
+# but a v3 kit has to ask for the socket, or nothing is forwarded. Private
 # keys stay on the host: the sandbox can list keys and ask for signatures only.
 #
-# unrestricted: false with sign: [git] limits the agent to git-namespace
-# signatures, which is what git and jj use for commit signing. It cannot log in
-# to servers. Add authenticate: [github.com] only if the sandbox must push over
-# SSH itself.
+# Which host agent is forwarded: without a setting, the SSH_AUTH_SOCK of the
+# client that creates or starts the sandbox (the keyring agent, FIDO2 keys). To
+# forward the ssh-tpm-agent socket instead, once on a host:
+#   sbx settings set ssh.agentSocketPath /run/user/<uid>/ssh-tpm-agent.sock
+#   sbx daemon restart
+# That agent serves the TPM keys and falls back to the keyring agent, so the
+# FIDO2 keys for commit signing still work.
+#
+# unrestricted: false limits the agent. sign: [git] allows git-namespace
+# signatures, which is what git and jj use for commit signing. authenticate:
+# [github.com] allows logging in to github.com and nowhere else. It is needed
+# because the gitconfig turns https into ssh, so every git fetch and push to
+# GitHub in the sandbox is an ssh login. The TPM key needs no touch, so the
+# sandbox can use it against github.com without one.
 capabilities:
   - type: com.docker.sandbox/ssh-agent@1
     # Skip the grant instead of failing sandbox create when the host has no agent.
     optional: true
-    description: Sign git commits with the host SSH key
+    description: Sign git commits and log in to github.com with the host SSH keys
     config:
       phase: runtime
       unrestricted: false
       sign: [git]
+      authenticate: [github.com]
