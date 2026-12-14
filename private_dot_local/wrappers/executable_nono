@@ -29,6 +29,14 @@
 #   nono run|shell|wrap ...
 #     Pass --allow-cwd so the working directory is shared without the prompt.
 #
+# In the nono as shortcuts, git over ssh works, to GitHub only. Inside nono the
+# network is a proxy with a host allowlist, and ssh does not use a proxy by
+# itself, so GIT_SSH_COMMAND sends it through the proxy of the run with nc (read
+# from HTTPS_PROXY, whose port changes with every run). ssh cannot read ~/.ssh
+# in nono either, so the host keys come from ~/.config/nono/github_known_hosts.
+# A GIT_SSH_COMMAND that is set already is left alone. nono run with another
+# profile is not touched, because that profile may not use the proxy.
+#
 # The shortcuts and run|shell|wrap refuse, with a short message, to share a
 # folder that holds your home directory (see refuse_home).
 
@@ -70,6 +78,16 @@ refuse_home() {
     echo "nono: start it from a project folder instead." >&2
     exit 1
   fi
+}
+
+# Git over ssh through the proxy of the nono run. The single quotes keep every $
+# for the shell that git starts inside the sandbox, because HTTPS_PROXY (like
+# http://nono:<token>@127.0.0.1:<port>) and the port in it exist only there. The
+# pattern keeps what follows the last @ or /. The proxy takes a CONNECT without
+# the token, so nc needs no password.
+git_over_proxy() {
+  [ -z "${GIT_SSH_COMMAND:-}" ] || return 0
+  export GIT_SSH_COMMAND='ssh -o "ProxyCommand=nc -X connect -x ${HTTPS_PROXY##*[@/]} %h %p" -o "UserKnownHostsFile=$HOME/.config/nono/github_known_hosts" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes'
 }
 
 case $1 in
@@ -143,6 +161,7 @@ case $1 in
       set -- "${defaults[@]}" "$@"
     fi
     refuse_home
+    git_over_proxy
     exec nono run "${cwd[@]}" --profile "$profile" -- "$agent" "$@"
     ;;
   run|shell|wrap)

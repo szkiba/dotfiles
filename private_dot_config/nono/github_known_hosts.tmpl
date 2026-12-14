@@ -1,0 +1,4 @@
+# GitHub ssh host keys, for git over ssh inside nono. The nono wrapper points
+# GIT_SSH_COMMAND here, because ssh cannot read ~/.ssh/known_hosts in nono.
+# Managed by chezmoi, the keys come from .chezmoitemplates/github_known_hosts.
+{{ includeTemplate "github_known_hosts" . -}}

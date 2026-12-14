@@ -31,7 +31,8 @@
       "$HOME/.ssh/tpm/host/*.pub"
     ],
     "read_file": [
-      "$HOME/.gitconfig-machine"
+      "$HOME/.gitconfig-machine",
+      "$HOME/.config/nono/github_known_hosts"
     ],
     "unix_socket": [
       "$XDG_RUNTIME_DIR/gcr/ssh",

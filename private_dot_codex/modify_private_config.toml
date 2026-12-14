@@ -18,6 +18,14 @@
 #                           the keyring is reached through the session bus, so
 #                           the bus is the denial that matters. A side effect:
 #                           systemctl --user does not work for the agent.
+#                           /etc/ssh/ssh_config.d is denied too, so ssh sees an
+#                           empty folder. In the sandbox the user namespace maps
+#                           only the user, so files of root look like nobody's,
+#                           and ssh stops on an included config file with
+#                           "Bad owner or permissions", which broke git over ssh,
+#                           also in a command that was approved to run outside
+#                           the sandbox. Claude's sandbox avoids it the same way,
+#                           with an empty folder over it.
 #     network               on with no limits for now. With the network on,
 #                           Codex lets commands connect to any unix socket, which
 #                           is why the bus has to be denied by path.
@@ -67,6 +75,7 @@ awk -v sock="$sock" -v bus="$run/bus" '
     print "[permissions.agent.filesystem]"
     print "\"~/.config/gh\" = \"deny\""
     print "\"" bus "\" = \"deny\""
+    print "\"/etc/ssh/ssh_config.d\" = \"deny\""
     print ""
     print "[permissions.agent.network]"
     print "enabled = true"
