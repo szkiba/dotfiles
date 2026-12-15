@@ -9,6 +9,7 @@ yq
 sops
 step
 node
+go
 chezmoi
 eget
 
