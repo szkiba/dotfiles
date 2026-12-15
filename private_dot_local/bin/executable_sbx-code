@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# sbx-code - open the working folder of an sbx sandbox in VS Code over Remote - SSH,
+# to look at what an agent is doing while it works.
+#
+#   cd ~/src/myproject      the folder the sandbox was created from
+#   sbx-code                open the sandbox of this folder, view only
+#   sbx-code NAME           open the sandbox NAME, view only
+#   sbx-code --edit [NAME]  the same, but allow editing
+#
+# It starts the sandbox if it is stopped, reads its working folder from `sbx inspect`
+# (in clone mode that is the agent's clone) and runs
+# `code --remote ssh-remote+NAME.sbx FOLDER`. The ssh name comes from the block that
+# `sbx setup ssh` adds to the ssh config. The first time, VS Code asks to trust the folder.
+# The VS Code server runs inside the sandbox, so the trust only covers the sandbox, and
+# without it the Source Control view stays empty.
+#
+# View only sets files.readonlyInclude in the machine settings of the VS Code server in
+# the sandbox (~/.vscode-server/data/Machine/settings.json), so every file in the folder
+# opens read-only. It only stops accidental typing. The terminal and the Source Control
+# actions (Discard Changes, commit) can still change the agent's files, so do not use
+# them. The setting belongs to the sandbox, not to the window, so each run writes it
+# again, and --edit removes it. SBX_CODE names another command than code.
+set -euo pipefail
+
+die() { printf 'sbx-code: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0"; }
+
+edit=0
+name=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --edit) edit=1 ;;
+    -h | --help) usage; exit 0 ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) [ -z "$name" ] || die "give one sandbox name at most"; name=$1 ;;
+  esac
+  shift
+done
+
+code=${SBX_CODE:-code}
+command -v "$code" >/dev/null 2>&1 ||
+  die "$code is not on PATH: install VS Code with the Remote - SSH extension, or set SBX_CODE"
+command -v sbx >/dev/null 2>&1 || die "sbx is not on PATH"
+command -v jq >/dev/null 2>&1 || die "jq is not on PATH"
+
+# Without a name, use the sandbox that was created from this folder.
+if [ -z "$name" ]; then
+  here=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
+  found=$(sbx ls --format json 2>/dev/null |
+    jq -r --arg d "$here" '.[]? | select(any(.workspaces[]?; . == $d)) | .name' 2>/dev/null || true)
+  case $(printf '%s' "$found" | grep -c .) in
+    0) die "no sandbox has $here as its workspace: give a name (sbx ls)" ;;
+    1) name=$found ;;
+    *) die "several sandboxes use $here, give one of: $(printf '%s' "$found" | tr '\n' ' ')" ;;
+  esac
+fi
+
+wd=$(sbx inspect "$name" --format json 2>/dev/null | jq -r '.effective_working_dir // empty' 2>/dev/null || true)
+[ -n "$wd" ] || die "no sandbox $name, or it has no working folder (sbx ls)"
+
+# A stopped sandbox starts when a command runs in it. Remote - SSH only waits a short time.
+sbx exec --no-progress "$name" true >/dev/null 2>&1 || die "could not start sandbox $name"
+
+settings='"$HOME/.vscode-server/data/Machine/settings.json"'
+
+# Apply a jq filter to the machine settings of the VS Code server in the sandbox.
+change_settings() { # filter
+  local cur new
+  cur=$(sbx exec --no-progress "$name" sh -c "cat $settings 2>/dev/null" || true)
+  if [ -z "$cur" ]; then
+    # Nothing to remove, and nothing else to keep.
+    [ "$edit" = 0 ] || return 0
+    cur='{}'
+  fi
+  new=$(printf '%s\n' "$cur" | jq "$1") || return 1
+  printf '%s\n' "$new" |
+    sbx exec -i --no-progress "$name" sh -c "mkdir -p \"\$(dirname $settings)\" && cat > $settings"
+}
+
+if [ "$edit" = 1 ]; then
+  change_settings 'del(."files.readonlyInclude")' ||
+    printf 'sbx-code: could not clear the view only setting of %s, a window may still be read-only\n' "$name" >&2
+  mode=editable
+else
+  change_settings '."files.readonlyInclude" = {"**": true}' ||
+    die "could not set the view only setting in $name (is its settings.json plain JSON?); nothing was opened"
+  mode='view only'
+fi
+
+printf 'sbx-code: opening %s of %s in %s (%s)\n' "$wd" "$name" "$code" "$mode" >&2
+exec "$code" --remote "ssh-remote+$name.sbx" "$wd" </dev/null
