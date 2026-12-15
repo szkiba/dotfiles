@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# lab - a throwaway container to try a binary somewhere other than this machine.
+#
+#   lab                          a shell in Alpine, this folder at /host (read only)
+#   lab debian:13                the same in Debian, a clean room without your PATH
+#   lab debian:13 ./k6 version   run one command (relative to /host), then the box is gone
+#   lab grafana/k6 version       an image with an entrypoint runs the way its author meant
+#   lab --rw alpine:3.24         let the box write to /host
+#
+# The current folder is mounted at /host, which is also the working folder, so a binary
+# you just built here runs there with no copying. Alpine is the default because it is
+# tiny and uses musl: a glibc binary refuses to run there, which is a quick, clear answer.
+# The box is removed when you leave it.
+#
+# The whole current folder is visible in the box, including files such as .env, and the
+# network is open. Run it from a project folder, not from ~, which lab refuses. With no
+# command you get sh instead of the image's entrypoint. A bare image name comes from
+# Docker Hub (alpine:3.24, grafana/k6); a name that starts with a registry host, such as
+# ghcr.io/org/tool, is used as it is. Rootless podman is used when it is installed, so
+# files written with --rw belong to you; docker (--runtime docker) runs as root, so they
+# belong to root.
+set -euo pipefail
+
+die() { printf 'lab: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "$0"; }
+
+rw=0
+rt=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --rw) rw=1 ;;
+    --runtime) [ $# -ge 2 ] || die "--runtime needs podman or docker"; rt=$2; shift ;;
+    -h | --help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) die "unknown option $1 (see --help)" ;;
+    *) break ;;
+  esac
+  shift
+done
+image=${1:-alpine:3.24}
+[ $# -eq 0 ] || shift
+
+if [ -z "$rt" ]; then
+  for rt in podman docker; do command -v "$rt" >/dev/null 2>&1 && break; rt=; done
+  [ -n "$rt" ] || die "needs podman or docker on PATH"
+fi
+command -v "$rt" >/dev/null 2>&1 || die "$rt is not on PATH"
+
+case $PWD in
+  "$HOME" | /) die "run it from a project folder: all of the current folder is visible in the box" ;;
+  *,*) die "the folder name has a comma, which --mount cannot take" ;;
+esac
+
+# podman would ask which registry to use for a short name, and cannot ask without a tty.
+qualify() { # image
+  case $1 in
+    */*)
+      case ${1%%/*} in
+        *.* | *:* | localhost) printf '%s' "$1" ;;
+        *) printf 'docker.io/%s' "$1" ;;
+      esac ;;
+    *) printf 'docker.io/library/%s' "$1" ;;
+  esac
+}
+
+mount="type=bind,source=$PWD,target=/host"
+[ "$rw" = 1 ] || mount+=",readonly"
+flags=(-i)
+if [ -t 0 ] && [ -t 1 ]; then flags=(-it); fi
+
+args=(run --rm "${flags[@]}" --mount "$mount" -w /host)
+if [ $# -eq 0 ]; then
+  args+=(--entrypoint sh "$(qualify "$image")")
+else
+  args+=("$(qualify "$image")" "$@")
+fi
+exec "$rt" "${args[@]}"
