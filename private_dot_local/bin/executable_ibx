@@ -103,8 +103,11 @@
 # for *.ibx to your ssh config. IBX_CONFIG is the folder with cloud-init.yml,
 # provision.sh and kits/ (default ~/.config/ibx). IBX_ALIASES is the file ibx ssh-config
 # writes (default ~/.ssh/config.d/zz-ibx-vms). IBX_POOL and IBX_POOL_SIZE are the storage
-# pool and the size it gets when ibx has to create it. IBX_CODE is the command that
-# ibx code runs (default code). Needs incus (qemu driver), jq, ssh, nc.
+# pool and the size it gets when ibx has to create it. IBX_CPU and IBX_MEM are the CPU
+# count and the RAM of a new VM (default: all CPUs of the host, 24GiB); a VM that exists
+# keeps its size until `incus config set NAME limits.cpu N` or `limits.memory SIZE`.
+# IBX_CODE is the command that ibx code runs (default code). Needs incus (qemu driver),
+# jq, ssh, nc.
 #
 # The dotfiles must not replace ~/.ssh/authorized_keys in a VM, or the login key from
 # cloud-init is lost. The image has the marker file /etc/ibx-vm, and the dotfiles'
@@ -117,8 +120,8 @@ set -euo pipefail
 IMAGE=ibx/default
 BASE_IMAGE=images:debian/13/cloud
 BUILD_NAME=ibx-build
-CPU=4
-MEM=8GiB
+CPU=${IBX_CPU:-$(nproc)}
+MEM=${IBX_MEM:-24GiB}
 DISK=40GiB
 BUILD_DISK=20GiB
 POOL=${IBX_POOL:-ibx}
@@ -407,6 +410,12 @@ tunnel_down() {
 
 # ---------------------------------------------------------------- creating a VM
 
+# A wrong IBX_CPU or IBX_MEM would otherwise end in an unclear incus error.
+check_size() {
+  [[ $CPU =~ ^[1-9][0-9]*$ ]] || die "IBX_CPU must be a number of CPUs, not '$CPU'"
+  [[ $MEM =~ ^[1-9][0-9]*(MiB|GiB|TiB|MB|GB|TB)$ ]] || die "IBX_MEM must be a size such as 24GiB, not '$MEM'"
+}
+
 need_image() {
   [ -n "$(image_fp)" ] && return 0
   if [ "$DRY" = 1 ]; then
@@ -419,6 +428,7 @@ need_image() {
 create_vm() { # name workdir kits agent
   local name=$1 wd=$2 kits=$3 agent=$4 key
   need_image
+  check_size
   key=$(load_key)
   ensure_pool
   info "creating $name for $wd"
@@ -887,6 +897,7 @@ cmd_image() {
     mut incus delete --force "local:$BUILD_NAME"
   fi
 
+  check_size
   ensure_pool
   info "building $IMAGE from $BASE_IMAGE, this takes a while"
   mut incus init "$BASE_IMAGE" "local:$BUILD_NAME" --vm -s "$POOL" \
