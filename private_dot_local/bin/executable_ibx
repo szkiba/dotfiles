@@ -16,7 +16,10 @@
 #   ibx [--kit a,b] [--agent|--no-agent]   create, start, enter (the default)
 #   ibx ls                                 all ibx VMs: state, workdir, kits, ip
 #   ibx stop [NAME | --all]                stop (VMs run until stopped)
-#   ibx delete [NAME] [--yes]              delete a stopped VM and its disk
+#   ibx delete [NAME] [--yes]              delete a stopped VM, its disk and snapshots
+#   ibx snapshot [LABEL] [--vm NAME]       save the disk of the VM (default label snap-DATE-TIME)
+#   ibx snapshot ls | rm LABEL             list the snapshots, remove one
+#   ibx reset [LABEL] [--vm NAME] [--yes]  put the disk back to a snapshot (default fresh)
 #   ibx kit add KIT...                     apply kits to the VM of this folder
 #   ibx kit ls                             kits available on this host
 #   ibx image build [--force]              build the golden image ibx/default
@@ -38,6 +41,27 @@
 #   inside each VM. The image is specific to this host and user, never share it.
 #   cloud-init stays enabled in the image, so every clone sets its own host name,
 #   ssh host keys, machine id and login key, and grows its disk to 40 GiB.
+#
+#   Storage: the VMs and the image builder live in their own Incus storage pool, called
+#   ibx (IBX_POOL). ibx creates it the first time it needs it: driver lvm, thin
+#   provisioned, in a sparse file of IBX_POOL_SIZE (default 300GiB) under
+#   /var/lib/incus/disks, so it only takes what the VMs really write. A clone shares its
+#   blocks with the image until it changes them, and a snapshot costs only what changes
+#   after it. The pool "default" is driver dir on this host: there a clone is a full
+#   copy and Incus cannot snapshot a VM at all (its dd copy fails with an IO error,
+#   checked 2026-12-14 on a plain Debian VM too). The lvm driver needs lvm2 and
+#   thin-provisioning-tools on the host. A VM made before the ibx pool existed is still
+#   on default: ibx snapshot and ibx reset refuse it. Either delete it and run ibx
+#   again, or stop it and run `incus move NAME -s ibx` (it copies the whole disk, it
+#   took 6 minutes for an unused 40 GiB VM), then `ibx snapshot fresh` for a restore point.
+#
+#   Snapshots: the setup of a new VM ends with a snapshot called "fresh", so `ibx reset`
+#   always has a clean state to go back to. A snapshot of a running VM holds the disk as
+#   it is at that moment, after a sync, like after a power cut. The workdir share is
+#   never part of a snapshot. `ibx reset` stops the VM, restores its disk and its Incus
+#   config (so the kit list goes back too), and leaves it stopped, `ibx` starts it again.
+#   Snapshots keep the old blocks of everything the VM changes later, so many snapshots
+#   of a busy VM fill the pool faster. Watch it with: incus storage info ibx
 #
 #   Kits are folders in ~/.config/ibx/kits/<name>/ with two optional files, apt.txt
 #   (installed as root with apt-get) and brew.txt (installed as the user with
@@ -68,16 +92,16 @@
 # `ssh NAME.ibx` follows the ssh block, so with another key add a matching IdentityFile
 # for *.ibx to your ssh config. IBX_CONFIG is the folder with cloud-init.yml,
 # provision.sh and kits/ (default ~/.config/ibx). IBX_ALIASES is the file ibx ssh-config
-# writes (default ~/.ssh/config.d/zz-ibx-vms). Needs incus (qemu driver), jq, ssh, nc.
+# writes (default ~/.ssh/config.d/zz-ibx-vms). IBX_POOL and IBX_POOL_SIZE are the storage
+# pool and the size it gets when ibx has to create it. Needs incus (qemu driver), jq,
+# ssh, nc.
 #
 # The dotfiles must not replace ~/.ssh/authorized_keys in a VM, or the login key from
 # cloud-init is lost. The image has the marker file /etc/ibx-vm, and the dotfiles'
 # .chezmoiignore skips authorized_keys where it exists. ibx checks the key after setup.
 #
-# Not done on purpose: no domain allowlist (Incus ACLs filter by IP and port only),
-# no automatic stop, and no snapshot or reset command: Incus 6.0 cannot snapshot a VM
-# on the dir storage pool of this host (its dd copy fails with an IO error, checked
-# 2026-12-14 on a plain Debian VM too). Rebuild a VM with delete and ibx instead.
+# Not done on purpose: no domain allowlist (Incus ACLs filter by IP and port only) and
+# no automatic stop.
 set -euo pipefail
 
 IMAGE=ibx/default
@@ -87,6 +111,8 @@ CPU=4
 MEM=8GiB
 DISK=40GiB
 BUILD_DISK=20GiB
+POOL=${IBX_POOL:-ibx}
+POOL_SIZE=${IBX_POOL_SIZE:-300GiB}
 
 CONF=${IBX_CONFIG:-$HOME/.config/ibx}
 CTL_DIR=${XDG_RUNTIME_DIR:-/tmp}/ibx
@@ -152,6 +178,33 @@ vm_ip() {
 image_fp() {
   incus image list local: --format json |
     jq -r --arg a "$IMAGE" 'first(.[] | select(any(.aliases[]?; .name == $a)) | .fingerprint) // empty'
+}
+
+# ---------------------------------------------------------------- storage
+
+pool_driver() { incus storage list local: --format json | jq -r --arg p "$1" 'first(.[] | select(.name == $p) | .driver) // empty'; }
+
+# Create the pool of ibx if it is not there yet (see Storage in the header).
+ensure_pool() {
+  [ -z "$(pool_driver "$POOL")" ] || return 0
+  info "creating the storage pool $POOL (lvm, up to $POOL_SIZE, a sparse file that fills as VMs write)"
+  mut incus storage create "local:$POOL" lvm "size=$POOL_SIZE" ||
+    die "could not create the pool $POOL: ibx needs the lvm driver (apt install lvm2 thin-provisioning-tools), or create a pool yourself and set IBX_POOL"
+}
+
+# Incus cannot snapshot a VM on a dir pool. Anything else is left to Incus to refuse.
+snapshots_ok() { # name
+  [ "$(pool_driver "$(inst_get "$1" .expanded_devices.root.pool)")" != dir ]
+}
+
+snapshot_exists() { # name label
+  incus snapshot list "local:$1" --format json | jq -e --arg l "$2" 'any(.[]; .name == $l)' >/dev/null
+}
+
+take_snapshot() { # name label
+  # Flush what the guest still holds in memory, so the snapshot is as current as it can be.
+  [ "$(inst_status "$1")" != Running ] || mut incus exec "local:$1" -- sync
+  mut incus snapshot create "local:$1" "$2"
 }
 
 # ---------------------------------------------------------------- names and paths
@@ -357,8 +410,9 @@ create_vm() { # name workdir kits agent
   local name=$1 wd=$2 kits=$3 agent=$4 key
   need_image
   key=$(load_key)
+  ensure_pool
   info "creating $name for $wd"
-  mut incus init "local:$IMAGE" "local:$name" --vm \
+  mut incus init "local:$IMAGE" "local:$name" --vm -s "$POOL" \
     -c "limits.cpu=$CPU" -c "limits.memory=$MEM" -d "root,size=$DISK" \
     -c user.ibx=true -c "user.ibx.workdir=$wd" -c "user.ibx.kits=$kits" \
     -c "user.ibx.agent=$agent" -c user.ibx.setup=pending \
@@ -390,6 +444,13 @@ setup_vm() { # name kits-csv
   apply_kits "$name" ${kits[@]+"${kits[@]}"}
   check_login_key "$name"
   mut incus config unset "local:$name" user.ibx.setup
+  # The restore point for ibx reset. Taken after the line above, so the config in it says
+  # that the setup is done.
+  if snapshots_ok "$name"; then
+    take_snapshot "$name" fresh
+  else
+    warn "$name is on a pool that cannot snapshot VMs, so ibx reset will not work for it"
+  fi
 }
 
 enter() { # name workdir agent
@@ -513,7 +574,7 @@ cmd_delete() {
   done
   name=$(target_vm "$name")
   [ "$(inst_status "$name")" != Running ] || die "$name is running, stop it first: ibx stop $name"
-  confirm "delete $name (workdir $(inst_cfg "$name" user.ibx.workdir)) and its disk?"
+  confirm "delete $name (workdir $(inst_cfg "$name" user.ibx.workdir)), its disk and its snapshots?"
   mut incus delete "local:$name"
   mut rm -f -- "$(tunnel_ctl "$name")" "$CTL_DIR/$name.log"
   refresh_aliases
@@ -543,6 +604,81 @@ cmd_kit() {
       ;;
     *) die "usage: ibx kit add KIT... | ibx kit ls" ;;
   esac
+}
+
+# "--vm NAME", "--yes" and at most one label, for snapshot and reset. Sets T_VM, T_LABEL.
+parse_target() {
+  T_VM='' T_LABEL=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --vm) [ $# -ge 2 ] || die "--vm needs a value"; T_VM=$2; shift ;;
+      --vm=*) T_VM=${1#--vm=} ;;
+      --yes) YES=1 ;;
+      -*) die "unknown argument: $1" ;;
+      *) [ -z "$T_LABEL" ] || die "one label only, got $T_LABEL and $1"; T_LABEL=$1 ;;
+    esac
+    shift
+  done
+  [ -z "$T_LABEL" ] || [[ $T_LABEL =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] ||
+    die "bad snapshot label: $T_LABEL (letters, digits, dot, underscore, dash)"
+}
+
+need_snapshots() { # name
+  snapshots_ok "$1" || die "$1 is on the $(inst_get "$1" .expanded_devices.root.pool) pool, a dir pool, where Incus cannot snapshot a VM. Delete it and run ibx again, the new VM goes to the $POOL pool"
+}
+
+cmd_snapshot() {
+  local sub=create name
+  case ${1:-} in ls | rm) sub=$1; shift ;; esac
+  parse_target "$@"
+  name=$(target_vm "$T_VM")
+  case $sub in
+    create)
+      need_snapshots "$name"
+      T_LABEL=${T_LABEL:-snap-$(date +%Y%m%d-%H%M%S)}
+      ! snapshot_exists "$name" "$T_LABEL" || die "$name has a snapshot $T_LABEL already (ibx snapshot rm $T_LABEL)"
+      take_snapshot "$name" "$T_LABEL"
+      info "saved $T_LABEL of $name"
+      ;;
+    ls)
+      incus snapshot list "local:$name" --format json | jq -e 'length > 0' >/dev/null || {
+        info "no snapshots of $name"
+        return 0
+      }
+      {
+        printf 'SNAPSHOT\tTAKEN\n'
+        incus snapshot list "local:$name" --format json |
+          jq -r '.[] | [.name, (.created_at | sub("\\.[0-9]+"; "") | sub("T"; " "))] | @tsv'
+      } | column -t -s $'\t'
+      ;;
+    rm)
+      [ -n "$T_LABEL" ] || die "usage: ibx snapshot rm LABEL [--vm NAME] [--yes]"
+      snapshot_exists "$name" "$T_LABEL" || die "$name has no snapshot $T_LABEL (ibx snapshot ls)"
+      confirm "remove snapshot $T_LABEL of $name?"
+      mut incus snapshot delete "local:$name" "$T_LABEL"
+      ;;
+  esac
+}
+
+cmd_reset() {
+  local name label agent
+  parse_target "$@"
+  name=$(target_vm "$T_VM")
+  label=${T_LABEL:-fresh}
+  need_snapshots "$name"
+  snapshot_exists "$name" "$label" || die "$name has no snapshot $label (ibx snapshot ls)"
+  confirm "reset $name to $label? Everything its disk got since then is lost. The workdir is not touched."
+  agent=$(inst_cfg "$name" user.ibx.agent)
+  tunnel_down "$name"
+  if [ "$(inst_status "$name")" = Running ]; then
+    info "stopping $name"
+    mut incus stop "local:$name"
+  fi
+  mut incus snapshot restore "local:$name" "$label"
+  # The restore brings the config of that moment back. The agent choice is a setting,
+  # not part of the disk, so it stays as it was.
+  [ -z "$agent" ] || mut incus config set "local:$name" "user.ibx.agent=$agent"
+  info "$name is back at $label and stopped, ibx starts it"
 }
 
 cmd_ls() {
@@ -684,8 +820,9 @@ cmd_image() {
     mut incus delete --force "local:$BUILD_NAME"
   fi
 
+  ensure_pool
   info "building $IMAGE from $BASE_IMAGE, this takes a while"
-  mut incus init "$BASE_IMAGE" "local:$BUILD_NAME" --vm \
+  mut incus init "$BASE_IMAGE" "local:$BUILD_NAME" --vm -s "$POOL" \
     -c "limits.cpu=$CPU" -c "limits.memory=$MEM" -d "root,size=$BUILD_DISK" \
     -c user.ibx=true -c user.ibx.builder=true \
     -c "cloud-init.user-data=$(cat "$CONF/cloud-init.yml")"
@@ -741,6 +878,8 @@ main() {
     ls) shift; cmd_ls "$@" ;;
     stop) shift; cmd_stop "$@" ;;
     delete) shift; cmd_delete "$@" ;;
+    snapshot) shift; cmd_snapshot "$@" ;;
+    reset) shift; cmd_reset "$@" ;;
     kit) shift; cmd_kit "$@" ;;
     image) shift; cmd_image "$@" ;;
     '' | --*) cmd_enter "$@" ;;
