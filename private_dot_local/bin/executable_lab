@@ -8,13 +8,14 @@
 #   lab --rw alpine:3.24         let the box write to /host
 #
 # Images worth trying:
-#   alpine:3.24                            musl and tiny: shows whether a binary is really static
-#   debian:13                              a clean glibc box, the distro of the ibx VMs
-#   ubuntu:26.04                           the newest Ubuntu LTS
-#   ubuntu:22.04                           an older glibc: the oldest system the binary still runs on
-#   gcr.io/distroless/static-debian13      no shell and no libc, as a static Go binary runs in
-#                                          production; give it a command, there is no sh to start
-#   docker/sandbox-templates:shell-docker  the userland of the sbx shell template
+#   alpine:3.24                        musl and tiny: shows whether a binary is really static
+#   debian:13                          a clean glibc box, the distro of the ibx VMs
+#   ubuntu:26.04                       the newest Ubuntu LTS
+#   ubuntu:22.04                       an older glibc: the oldest system the binary still runs on
+#   gcr.io/distroless/static-debian13  no shell and no libc, as a static Go binary runs in
+#                                      production; give it a command, there is no sh to start
+#   sbx/shell:1.1.0                    the userland of the sbx shell sandbox: Debian 13 with
+#                                      Docker, git and Python
 #
 # The current folder is mounted at /host, which is also the working folder, so a binary
 # you just built here runs there with no copying. Alpine is the default because it is
