@@ -47,3 +47,11 @@ fi
 _wrappers=$HOME/.local/wrappers
 _p=":$PATH:"; _p=${_p//":$_wrappers:"/:}; PATH="$_wrappers${_p%:}"
 unset _wrappers _p
+
+# In an ibx VM, a shell that did not come from `ibx` (ssh, the terminals and the
+# extension host of VS Code Remote-SSH) has no SSH_AUTH_SOCK. The agent tunnel of ibx
+# puts the host's agent socket at the same path as on the host, and only while the
+# tunnel is up, so use it when it is there.
+if [ -f /etc/ibx-vm ] && [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S "/run/user/$(id -u)/ssh-tpm-agent.sock" ]; then
+  export SSH_AUTH_SOCK=/run/user/$(id -u)/ssh-tpm-agent.sock
+fi
