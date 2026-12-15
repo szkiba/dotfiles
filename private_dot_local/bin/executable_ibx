@@ -14,6 +14,7 @@
 #
 # Commands (run in the workdir unless a name is given):
 #   ibx [--kit a,b] [--agent|--no-agent]   create, start, enter (the default)
+#   ibx code [NAME] [--kit a,b] [--agent|--no-agent]   open the workdir in VS Code
 #   ibx ls                                 all ibx VMs: state, workdir, kits, ip
 #   ibx stop [NAME | --all]                stop (VMs run until stopped)
 #   ibx delete [NAME] [--yes]              delete a stopped VM, its disk and snapshots
@@ -78,6 +79,15 @@
 #   all VM names, so `ssh shabti` works and VS Code Remote-SSH lists the VMs. The file
 #   sorts last in config.d, so a Host entry of the same name defined elsewhere wins.
 #
+#   VS Code: `ibx code` does what `ibx` does (creates and starts the VM, finishes its
+#   setup, opens the agent tunnel), waits until the VM answers on ssh, and then runs
+#   `code --remote ssh-remote+NAME.ibx WORKDIR`, so the Remote - SSH extension opens the
+#   workdir, which has the same path in the VM. With a NAME it opens the workdir of that
+#   existing VM instead. The wait matters: Remote - SSH gives up after a short connect
+#   timeout, and a stopped VM needs about 15 seconds to boot. IBX_CODE names another
+#   command than code (for example codium). Terminals that VS Code opens in the VM are
+#   plain ssh sessions, so they have no SSH_AUTH_SOCK unless the VM's shell sets it.
+#
 #   ssh agent: unless --no-agent, the host's TPM agent socket is reachable in the VM
 #   at the same path (/run/user/<uid>/ssh-tpm-agent.sock). Incus 6.0 cannot proxy a
 #   unix socket into a VM, so ibx keeps one ssh reverse tunnel per VM (control
@@ -93,8 +103,8 @@
 # for *.ibx to your ssh config. IBX_CONFIG is the folder with cloud-init.yml,
 # provision.sh and kits/ (default ~/.config/ibx). IBX_ALIASES is the file ibx ssh-config
 # writes (default ~/.ssh/config.d/zz-ibx-vms). IBX_POOL and IBX_POOL_SIZE are the storage
-# pool and the size it gets when ibx has to create it. Needs incus (qemu driver), jq,
-# ssh, nc.
+# pool and the size it gets when ibx has to create it. IBX_CODE is the command that
+# ibx code runs (default code). Needs incus (qemu driver), jq, ssh, nc.
 #
 # The dotfiles must not replace ~/.ssh/authorized_keys in a VM, or the login key from
 # cloud-init is lost. The image has the marker file /etc/ibx-vm, and the dotfiles'
@@ -467,54 +477,111 @@ enter() { # name workdir agent
   exec incus exec "local:$name" -- su ${pty[@]+"${pty[@]}"} -l "$GUEST_USER" -c "${pre}cd $(printf %q "$wd") && exec bash -l"
 }
 
-cmd_enter() {
-  local kits_csv='' agent_req='' wd name created=0 agent kits=()
+# The arguments of ibx and ibx code. Sets UP_KITS, UP_AGENT (true, false or empty for
+# "as the VM is set") and UP_NAME, a VM name that only ibx code takes.
+UP_KITS='' UP_AGENT='' UP_NAME=''
+parse_up_args() { # allow-name args...
+  local allow=$1
+  shift
   while [ $# -gt 0 ]; do
     case $1 in
-      --kit) [ $# -ge 2 ] || die "--kit needs a value"; kits_csv=$2; shift 2 ;;
-      --kit=*) kits_csv=${1#--kit=}; shift ;;
-      --agent) agent_req=true; shift ;;
-      --no-agent) agent_req=false; shift ;;
-      *) die "unknown argument: $1 (see: ibx help)" ;;
+      --kit) [ $# -ge 2 ] || die "--kit needs a value"; UP_KITS=$2; shift 2 ;;
+      --kit=*) UP_KITS=${1#--kit=}; shift ;;
+      --agent) UP_AGENT=true; shift ;;
+      --no-agent) UP_AGENT=false; shift ;;
+      -*) die "unknown argument: $1 (see: ibx help)" ;;
+      *)
+        { [ "$allow" = 1 ] && [ -z "$UP_NAME" ]; } || die "unknown argument: $1 (see: ibx help)"
+        UP_NAME=$1
+        shift
+        ;;
     esac
   done
-  IFS=, read -r -a kits <<<"$kits_csv" || true
+}
+
+# Everything before the shell or the editor: create the VM of the workdir if it is
+# missing, start it, finish its setup, apply kits and open the agent tunnel. With
+# UP_NAME it takes that existing VM and its workdir. Sets VM_NAME, VM_WD and VM_AGENT.
+VM_NAME='' VM_WD='' VM_AGENT=''
+bring_up() {
+  local created=0 kits=()
+  IFS=, read -r -a kits <<<"$UP_KITS" || true
   validate_kits ${kits[@]+"${kits[@]}"}
 
-  wd=$(pwd -P)
-  check_workdir "$wd"
-  name=$(find_by_workdir "$wd")
-  if [ -z "$name" ]; then
-    name=$(pick_name "$wd")
-    create_vm "$name" "$wd" "$kits_csv" "${agent_req:-true}"
-    created=1
-    refresh_aliases
+  if [ -n "$UP_NAME" ]; then
+    VM_NAME=$(target_vm "$UP_NAME")
+    VM_WD=$(inst_cfg "$VM_NAME" user.ibx.workdir)
+  else
+    VM_WD=$(pwd -P)
+    check_workdir "$VM_WD"
+    VM_NAME=$(find_by_workdir "$VM_WD")
+    if [ -z "$VM_NAME" ]; then
+      VM_NAME=$(pick_name "$VM_WD")
+      create_vm "$VM_NAME" "$VM_WD" "$UP_KITS" "${UP_AGENT:-true}"
+      created=1
+      refresh_aliases
+    fi
   fi
 
-  if [ "$created" = 0 ] && [ -n "$agent_req" ] && [ "$agent_req" != "$(inst_cfg "$name" user.ibx.agent)" ]; then
-    mut incus config set "local:$name" "user.ibx.agent=$agent_req"
-    [ "$agent_req" = true ] || tunnel_down "$name"
+  if [ "$created" = 0 ] && [ -n "$UP_AGENT" ] && [ "$UP_AGENT" != "$(inst_cfg "$VM_NAME" user.ibx.agent)" ]; then
+    mut incus config set "local:$VM_NAME" "user.ibx.agent=$UP_AGENT"
+    [ "$UP_AGENT" = true ] || tunnel_down "$VM_NAME"
   fi
 
-  if [ "$(inst_status "$name")" != Running ]; then
-    info "starting $name"
-    mut incus start "local:$name"
+  if [ "$(inst_status "$VM_NAME")" != Running ]; then
+    info "starting $VM_NAME"
+    mut incus start "local:$VM_NAME"
   fi
-  wait_agent "$name"
+  wait_agent "$VM_NAME"
 
   if [ "$created" = 1 ]; then
-    setup_vm "$name" "$kits_csv"
-  elif [ "$(inst_cfg "$name" user.ibx.setup)" = pending ]; then
-    info "the setup of $name did not finish, running it again"
-    setup_vm "$name" "$(inst_cfg "$name" user.ibx.kits)"
+    setup_vm "$VM_NAME" "$UP_KITS"
+  elif [ "$(inst_cfg "$VM_NAME" user.ibx.setup)" = pending ]; then
+    info "the setup of $VM_NAME did not finish, running it again"
+    setup_vm "$VM_NAME" "$(inst_cfg "$VM_NAME" user.ibx.kits)"
   elif [ ${#kits[@]} -gt 0 ]; then
-    apply_kits "$name" "${kits[@]}"
-    tag_kits "$name" "${kits[@]}"
+    apply_kits "$VM_NAME" "${kits[@]}"
+    tag_kits "$VM_NAME" "${kits[@]}"
   fi
 
-  agent=$([ "$created" = 1 ] && echo "${agent_req:-true}" || inst_cfg "$name" user.ibx.agent)
-  [ "$agent" = false ] || { agent=true; tunnel_up "$name"; }
-  enter "$name" "$wd" "$agent"
+  VM_AGENT=$([ "$created" = 1 ] && echo "${UP_AGENT:-true}" || inst_cfg "$VM_NAME" user.ibx.agent)
+  [ "$VM_AGENT" = false ] || { VM_AGENT=true; tunnel_up "$VM_NAME"; }
+}
+
+cmd_enter() {
+  parse_up_args 0 "$@"
+  bring_up
+  enter "$VM_NAME" "$VM_WD" "$VM_AGENT"
+}
+
+# The ssh port of a started VM can come a few seconds after its agent.
+wait_ssh() { # name
+  local ip i
+  if [ "$DRY" = 1 ]; then
+    printf '+ wait for ssh in %s\n' "$1" >&2
+    return 0
+  fi
+  for ((i = 0; i < 60; i++)); do
+    ip=$(vm_ip "$1")
+    if [ -n "$ip" ] && nc -z -w1 "$ip" 22 >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  die "$1 has no reachable ssh port after 2 minutes"
+}
+
+cmd_code() {
+  local code=${IBX_CODE:-code}
+  command -v "$code" >/dev/null 2>&1 || [ "$DRY" = 1 ] ||
+    die "$code is not on PATH: install VS Code with the Remote - SSH extension, or set IBX_CODE"
+  parse_up_args 1 "$@"
+  bring_up
+  wait_ssh "$VM_NAME"
+  info "opening $VM_WD of $VM_NAME in $code"
+  if [ "$DRY" = 1 ]; then
+    mut "$code" --remote "ssh-remote+$VM_NAME.ibx" "$VM_WD"
+    return 0
+  fi
+  exec "$code" --remote "ssh-remote+$VM_NAME.ibx" "$VM_WD" </dev/null
 }
 
 # ---------------------------------------------------------------- other commands
@@ -875,6 +942,7 @@ main() {
     ssh-proxy) shift; cmd_ssh_proxy "$@" ;;
     ssh-known-hosts) shift; cmd_ssh_known_hosts "$@" ;;
     ssh-config) shift; cmd_ssh_config "$@" ;;
+    code) shift; cmd_code "$@" ;;
     ls) shift; cmd_ls "$@" ;;
     stop) shift; cmd_stop "$@" ;;
     delete) shift; cmd_delete "$@" ;;
