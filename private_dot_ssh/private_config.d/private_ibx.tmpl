@@ -10,8 +10,9 @@
 # The agent socket inside the VM does not come from ForwardAgent: ibx opens its own
 # tunnel for it, so shells made by incus exec have the agent too.
 #
-# A short name, for example for the VS Code Remote-SSH host list, is an alias in a
-# local file of your own, because VM names differ from machine to machine:
+# Short names, for example for the VS Code Remote-SSH host list, are written by ibx
+# into config.d/zz-ibx-vms (ibx ssh-config), because VM names differ from machine to
+# machine. It looks like this:
 #   Host shabti other
 #       HostName %h.ibx
 #

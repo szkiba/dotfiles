@@ -20,6 +20,7 @@
 #   ibx kit add KIT...                     apply kits to the VM of this folder
 #   ibx kit ls                             kits available on this host
 #   ibx image build [--force]              build the golden image ibx/default
+#   ibx ssh-config                         rebuild the short ssh names (see ssh below)
 #   ibx ssh-proxy NAME, ibx ssh-known-hosts NAME   used by ~/.ssh/config.d/ibx
 #   --dry-run (anywhere)                   print what would change, change nothing
 #
@@ -45,9 +46,13 @@
 #   kit is pushed to the VM each time, so an edited kit always wins. Applying a kit
 #   twice is safe, only what is missing is installed.
 #
-#   ssh: ~/.ssh/config.d/ibx has "Host *.ibx" with ProxyCommand and KnownHostsCommand
-#   pointing at this script, like sbx does for *.sbx. No DNS and no known_hosts
-#   file: the VM's host key is read through the Incus API, never scanned.
+#   ssh: ~/.ssh/config.d/ibx has a block for *.ibx with ProxyCommand and
+#   KnownHostsCommand pointing at this script, like sbx does for *.sbx. No DNS and no
+#   known_hosts file: the VM's host key is read through the Incus API, never scanned.
+#   Short names: after it creates or deletes a VM, ibx rewrites
+#   ~/.ssh/config.d/zz-ibx-vms (ibx ssh-config does it by hand), one Host line with
+#   all VM names, so `ssh shabti` works and VS Code Remote-SSH lists the VMs. The file
+#   sorts last in config.d, so a Host entry of the same name defined elsewhere wins.
 #
 #   ssh agent: unless --no-agent, the host's TPM agent socket is reachable in the VM
 #   at the same path (/run/user/<uid>/ssh-tpm-agent.sock). Incus 6.0 cannot proxy a
@@ -62,7 +67,8 @@
 # ~/.ssh/config.d/ibx uses). ibx's own agent tunnel uses IBX_KEY as well, but a plain
 # `ssh NAME.ibx` follows the ssh block, so with another key add a matching IdentityFile
 # for *.ibx to your ssh config. IBX_CONFIG is the folder with cloud-init.yml,
-# provision.sh and kits/ (default ~/.config/ibx). Needs incus (qemu driver), jq, ssh, nc.
+# provision.sh and kits/ (default ~/.config/ibx). IBX_ALIASES is the file ibx ssh-config
+# writes (default ~/.ssh/config.d/zz-ibx-vms). Needs incus (qemu driver), jq, ssh, nc.
 #
 # The dotfiles must not replace ~/.ssh/authorized_keys in a VM, or the login key from
 # cloud-init is lost. The image has the marker file /etc/ibx-vm, and the dotfiles'
@@ -417,6 +423,7 @@ cmd_enter() {
     name=$(pick_name "$wd")
     create_vm "$name" "$wd" "$kits_csv" "${agent_req:-true}"
     created=1
+    refresh_aliases
   fi
 
   if [ "$created" = 0 ] && [ -n "$agent_req" ] && [ "$agent_req" != "$(inst_cfg "$name" user.ibx.agent)" ]; then
@@ -505,6 +512,7 @@ cmd_delete() {
   confirm "delete $name (workdir $(inst_cfg "$name" user.ibx.workdir)) and its disk?"
   mut incus delete "local:$name"
   mut rm -f -- "$(tunnel_ctl "$name")" "$CTL_DIR/$name.log"
+  refresh_aliases
 }
 
 cmd_kit() {
@@ -590,6 +598,60 @@ cmd_ssh_known_hosts() {
   printf '%s %s %s\n' "$host" "$1" "$2"
 }
 
+# ---------------------------------------------------------------- short ssh names
+
+ALIAS_FILE=${IBX_ALIASES:-$HOME/.ssh/config.d/zz-ibx-vms}
+
+# The whole file, built from the tagged VMs that exist now, so a VM removed in some
+# other way (incus delete) cannot leave a stale name behind. The image builder is not
+# a VM to log in to.
+alias_text() {
+  local names=() n
+  while IFS= read -r n; do
+    ! valid_name "$n" || names+=("$n")
+  done < <(list_json | jq -r '.[] | select(.config["user.ibx"] == "true" and .config["user.ibx.builder"] != "true") | .name' | sort)
+  cat <<'EOF'
+# Written by ibx ssh-config, do not edit. ibx rebuilds it after it creates or deletes a VM.
+# Short ssh names for the ibx VMs, for example for the VS Code Remote-SSH host list. The
+# settings come from the Match final host "*.ibx" block in config.d/ibx. This file sorts
+# last in config.d on purpose: ssh takes the first value it finds, so a Host entry of the
+# same name defined elsewhere always wins over the alias here.
+EOF
+  [ ${#names[@]} -eq 0 ] || printf 'Host %s\n    HostName %%h.ibx\n' "${names[*]}"
+}
+
+write_aliases() {
+  local text dir tmp
+  text=$(alias_text) || return 1
+  if [ "$DRY" = 1 ]; then
+    info "would write $ALIAS_FILE:"
+    printf '%s\n' "$text"
+    return 0
+  fi
+  if [ -f "$ALIAS_FILE" ] && [ "$(cat "$ALIAS_FILE")" = "$text" ]; then return 0; fi
+  dir=$(dirname "$ALIAS_FILE")
+  mkdir -p -m 700 "$dir" || return 1
+  tmp=$(mktemp "$dir/.zz-ibx-vms.XXXXXX") || return 1
+  printf '%s\n' "$text" >"$tmp" && mv -f "$tmp" "$ALIAS_FILE" || {
+    rm -f -- "$tmp"
+    return 1
+  }
+}
+
+# After a create or a delete. A failure here must not fail the command that was asked for.
+refresh_aliases() {
+  if [ "$DRY" = 1 ]; then
+    printf '+ rebuild %s\n' "$ALIAS_FILE" >&2
+    return 0
+  fi
+  write_aliases || warn "could not write $ALIAS_FILE, run: ibx ssh-config"
+}
+
+cmd_ssh_config() {
+  [ $# -eq 0 ] || die "usage: ibx ssh-config"
+  write_aliases || die "could not write $ALIAS_FILE"
+}
+
 # ---------------------------------------------------------------- image build
 
 cmd_image() {
@@ -671,6 +733,7 @@ main() {
   case ${1:-} in
     ssh-proxy) shift; cmd_ssh_proxy "$@" ;;
     ssh-known-hosts) shift; cmd_ssh_known_hosts "$@" ;;
+    ssh-config) shift; cmd_ssh_config "$@" ;;
     ls) shift; cmd_ls "$@" ;;
     stop) shift; cmd_stop "$@" ;;
     delete) shift; cmd_delete "$@" ;;
