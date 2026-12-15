@@ -9,7 +9,18 @@
 # matching IdentityFile line for *.ibx in your own ssh config.
 # The agent socket inside the VM does not come from ForwardAgent: ibx opens its own
 # tunnel for it, so shells made by incus exec have the agent too.
-Host *.ibx
+#
+# A short name, for example for the VS Code Remote-SSH host list, is an alias in a
+# local file of your own, because VM names differ from machine to machine:
+#   Host shabti other
+#       HostName %h.ibx
+#
+# This is Match final and not Host on purpose. Host tests only the name typed on the
+# command line, so it would never match such an alias. Match host sees the HostName of
+# the alias, and final reads the config again after all of it is parsed, so the order
+# of the files in config.d does not matter. For the same reason, options that are
+# already set earlier, for example in a Host * block, win over the ones below.
+Match final host "*.ibx"
     User {{ .chezmoi.username }}
     ProxyCommand {{ .chezmoi.homeDir }}/.local/bin/ibx ssh-proxy %n
     KnownHostsCommand {{ .chezmoi.homeDir }}/.local/bin/ibx ssh-known-hosts %H
