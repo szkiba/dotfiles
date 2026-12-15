@@ -47,5 +47,3 @@ fi
 _wrappers=$HOME/.local/wrappers
 _p=":$PATH:"; _p=${_p//":$_wrappers:"/:}; PATH="$_wrappers${_p%:}"
 unset _wrappers _p
-
-unalias c

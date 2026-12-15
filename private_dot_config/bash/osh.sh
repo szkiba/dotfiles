@@ -47,7 +47,6 @@ aliases=(
 plugins=(
   git
   bashmarks
-  code-remote
 )
 
 # oh-my-bash's core lib unconditionally aliases cd to its own directory-
