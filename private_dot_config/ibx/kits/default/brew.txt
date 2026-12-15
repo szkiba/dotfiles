@@ -9,7 +9,6 @@ yq
 sops
 step
 node
-go
 chezmoi
 eget
 
@@ -24,6 +23,14 @@ git-subrepo
 git-bug
 gitmux
 mani
+
+# go
+go
+gopls
+golangci-lint
+delve
+gosec
+govulncheck
 
 # terminal
 tmux
