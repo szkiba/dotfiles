@@ -1,0 +1,55 @@
+# Homebrew packages of the default preset, installed as the user when the image is
+# built. One package per line, "cask <name>" for a cask, # starts a comment.
+# Taken from ada's provision.sh, without gh (agents get no gh), nono (the VM is
+# the boundary) and devbox.
+
+# core CLI
+jq
+yq
+sops
+step
+node
+chezmoi
+eget
+
+# git and jj
+jj
+jjui
+lazygit
+git-delta
+gitleaks
+git-secrets
+git-subrepo
+git-bug
+gitmux
+mani
+
+# terminal
+tmux
+screen
+bat
+eza
+yazi
+fzf
+fd
+ripgrep
+glow
+ov
+
+# security
+trivy
+grype
+trufflehog
+osv-scanner
+
+
+# editors
+vim
+helix
+neovim
+
+# agents and skills (logins are not part of the image)
+cask claude-code
+cask codex
+openspec
+skills

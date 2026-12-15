@@ -1,0 +1,7 @@
+# apt packages of the default preset, installed as root when the image is built.
+# One package per line. The packages Homebrew needs first (build-essential, git,
+# curl, procps, file) come from cloud-init.yml, not from here.
+bubblewrap
+socat
+uidmap
+libunwind-dev

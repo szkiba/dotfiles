@@ -14,6 +14,19 @@ update-allowed-signers.sh
 .local/wrappers/nono
 {{ end -}}
 
+# ibx (Incus VM per workdir), only where incus is installed
+{{ if not (lookPath "incus") -}}
+.local/bin/ibx
+.config/ibx
+.ssh/config.d/ibx
+{{ end -}}
+
+# In an ibx VM (marker made by the image) the login key comes from cloud-init, so the
+# dotfiles must not replace authorized_keys
+{{ if stat "/etc/ibx-vm" -}}
+.ssh/authorized_keys
+{{ end -}}
+
 # Agent sandbox settings, only where the agent is installed
 {{ if not (lookPath "claude") -}}
 .claude/settings.json

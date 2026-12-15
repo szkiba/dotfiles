@@ -1,0 +1,25 @@
+# ssh <name>.ibx reaches the ibx VM of a workdir, the way ssh <name>.sbx reaches an
+# sbx sandbox (see ~/.config/sandboxes/sandboxes/ssh/config). The name needs no
+# DNS and no stored address: ibx ssh-proxy finds the VM, starts it if it is stopped
+# and connects to its current address, and ibx ssh-known-hosts reads the VM's host
+# key through the Incus API, so nothing is ever written to known_hosts.
+#
+# Login uses the TPM key of this machine, through its agent, and only that key. It is
+# the key ibx installs in a new VM (IBX_KEY, same default); with another IBX_KEY add a
+# matching IdentityFile line for *.ibx in your own ssh config.
+# The agent socket inside the VM does not come from ForwardAgent: ibx opens its own
+# tunnel for it, so shells made by incus exec have the agent too.
+Host *.ibx
+    User {{ .chezmoi.username }}
+    ProxyCommand {{ .chezmoi.homeDir }}/.local/bin/ibx ssh-proxy %n
+    KnownHostsCommand {{ .chezmoi.homeDir }}/.local/bin/ibx ssh-known-hosts %H
+    UserKnownHostsFile none
+    GlobalKnownHostsFile none
+    CheckHostIP no
+    StrictHostKeyChecking yes
+    IdentityAgent /run/user/%i/ssh-tpm-agent.sock
+    IdentityFile ~/.ssh/tpm/host/%L.pub
+    IdentitiesOnly yes
+    ForwardAgent no
+    ControlMaster no
+    ControlPath none

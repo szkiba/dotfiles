@@ -1,0 +1,677 @@
+#!/usr/bin/env bash
+# ibx - a light Incus VM per workdir, for work that does not fit sbx.
+#
+# sbx is a throwaway sandbox for agents. ibx is the semi-permanent tier next to
+# it: a full VM with its own kernel, real root, Docker and a disk that survives,
+# for jobs such as building a live ISO. It is NOT a stronger sandbox than sbx:
+# the network is open and the host's ssh agent is forwarded (see below).
+#
+#   cd ~/src/myproject
+#   ibx                       create the VM for this folder if needed, start it,
+#                             open a shell in it, in the same folder
+#   ibx --kit live-build      the same, with an extra kit applied
+#   ssh myproject.ibx         ssh into it by name (starts it when stopped)
+#
+# Commands (run in the workdir unless a name is given):
+#   ibx [--kit a,b] [--agent|--no-agent]   create, start, enter (the default)
+#   ibx ls                                 all ibx VMs: state, workdir, kits, ip
+#   ibx stop [NAME | --all]                stop (VMs run until stopped)
+#   ibx delete [NAME] [--yes]              delete a stopped VM and its disk
+#   ibx kit add KIT...                     apply kits to the VM of this folder
+#   ibx kit ls                             kits available on this host
+#   ibx image build [--force]              build the golden image ibx/default
+#   ibx ssh-proxy NAME, ibx ssh-known-hosts NAME   used by ~/.ssh/config.d/ibx
+#   --dry-run (anywhere)                   print what would change, change nothing
+#
+# How it works
+#   One VM per workdir, found by the path stored in its config (user.ibx.workdir),
+#   not by its name. The name comes from the folder name; if it is taken, a few
+#   hex digits of the path hash are added. The workdir is shared read-write into
+#   the VM at the same absolute path (an Incus disk device, virtiofs). Anything
+#   in the VM can change .git/hooks and .git/config of that repo, as in sbx.
+#
+#   VMs are created from the local image ibx/default, built by `ibx image build`
+#   from Debian 13: this user's name, uid and gid, Homebrew, Docker CE (real
+#   dockerd, compose and buildx), the kit "default" (see ~/.config/ibx/kits/default)
+#   and the dotfiles from szkiba/dotfiles. Agent logins are not part of it: log in
+#   inside each VM. The image is specific to this host and user, never share it.
+#   cloud-init stays enabled in the image, so every clone sets its own host name,
+#   ssh host keys, machine id and login key, and grows its disk to 40 GiB.
+#
+#   Kits are folders in ~/.config/ibx/kits/<name>/ with two optional files, apt.txt
+#   (installed as root with apt-get) and brew.txt (installed as the user with
+#   Homebrew, a line "cask NAME" is a cask). One entry per line or several per line,
+#   # starts a comment. A kit with neither file is an error. The host's copy of a
+#   kit is pushed to the VM each time, so an edited kit always wins. Applying a kit
+#   twice is safe, only what is missing is installed.
+#
+#   ssh: ~/.ssh/config.d/ibx has "Host *.ibx" with ProxyCommand and KnownHostsCommand
+#   pointing at this script, like sbx does for *.sbx. No DNS and no known_hosts
+#   file: the VM's host key is read through the Incus API, never scanned.
+#
+#   ssh agent: unless --no-agent, the host's TPM agent socket is reachable in the VM
+#   at the same path (/run/user/<uid>/ssh-tpm-agent.sock). Incus 6.0 cannot proxy a
+#   unix socket into a VM, so ibx keeps one ssh reverse tunnel per VM (control
+#   socket in $XDG_RUNTIME_DIR/ibx), checks it at every entry and ends it in
+#   `ibx stop`. The socket exists only while the tunnel is up. The VM, and any
+#   agent in it, can authenticate and sign as the user with it, and so can push to
+#   GitHub. That is accepted. It can never read the keys.
+#
+# Environment: IBX_KEY is the public key that cloud-init installs for the login to a
+# new VM (default ~/.ssh/tpm/host/<short host name>.pub, the key that
+# ~/.ssh/config.d/ibx uses). ibx's own agent tunnel uses IBX_KEY as well, but a plain
+# `ssh NAME.ibx` follows the ssh block, so with another key add a matching IdentityFile
+# for *.ibx to your ssh config. IBX_CONFIG is the folder with cloud-init.yml,
+# provision.sh and kits/ (default ~/.config/ibx). Needs incus (qemu driver), jq, ssh, nc.
+#
+# The dotfiles must not replace ~/.ssh/authorized_keys in a VM, or the login key from
+# cloud-init is lost. The image has the marker file /etc/ibx-vm, and the dotfiles'
+# .chezmoiignore skips authorized_keys where it exists. ibx checks the key after setup.
+#
+# Not done on purpose: no domain allowlist (Incus ACLs filter by IP and port only),
+# no automatic stop, and no snapshot or reset command: Incus 6.0 cannot snapshot a VM
+# on the dir storage pool of this host (its dd copy fails with an IO error, checked
+# 2026-12-14 on a plain Debian VM too). Rebuild a VM with delete and ibx instead.
+set -euo pipefail
+
+IMAGE=ibx/default
+BASE_IMAGE=images:debian/13/cloud
+BUILD_NAME=ibx-build
+CPU=4
+MEM=8GiB
+DISK=40GiB
+BUILD_DISK=20GiB
+
+CONF=${IBX_CONFIG:-$HOME/.config/ibx}
+CTL_DIR=${XDG_RUNTIME_DIR:-/tmp}/ibx
+GUEST_USER=$(id -un)
+HOST_AGENT=/run/user/$(id -u)/ssh-tpm-agent.sock
+GUEST_AGENT=$HOST_AGENT
+KEY_FILE=${IBX_KEY:-$HOME/.ssh/tpm/host/$(hostname -s).pub}
+# What makes brew available in a shell that does not read .bashrc (su -l -c).
+BREW_ENV='[ -x /home/linuxbrew/.linuxbrew/bin/brew ] && eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"'
+
+DRY=0
+YES=0
+
+die() { printf 'ibx: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'ibx: %s\n' "$*" >&2; }
+info() { printf 'ibx: %s\n' "$*" >&2; }
+
+# Every command that changes something goes through mut, so --dry-run can print it.
+# Queries (incus list, ssh -O check) never do. Stdin is /dev/null: incus init would
+# read a piped stdin as its YAML config, and incus exec would hand it to the guest
+# command. Only the final shell of `ibx` (see enter) gets the real stdin.
+mut() {
+  if [ "$DRY" = 1 ]; then
+    printf '+' >&2
+    printf ' %q' "$@" >&2
+    printf '\n' >&2
+    return 0
+  fi
+  "$@" </dev/null
+}
+
+usage() {
+  sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+# ---------------------------------------------------------------- instance queries
+
+list_json() { incus list local: --format json; }
+
+# One value of one instance, from a jq expression on the instance object.
+inst_get() { # name expr
+  list_json | jq -r --arg n "$1" "first(.[] | select(.name == \$n) | $2) // empty"
+}
+inst_status() { inst_get "$1" .status; }
+inst_cfg() { inst_get "$1" ".config[\"$2\"]"; }
+is_ibx() { [ "$(inst_cfg "$1" user.ibx)" = true ]; }
+require_ibx() { is_ibx "$1" || die "$1 is not an ibx VM (see: ibx ls)"; }
+exists() { list_json | jq -e --arg n "$1" 'any(.[]; .name == $n)' >/dev/null; }
+
+find_by_workdir() {
+  list_json | jq -r --arg wd "$1" \
+    'first(.[] | select(.config["user.ibx"] == "true" and .config["user.ibx.workdir"] == $wd) | .name) // empty'
+}
+
+# First global IPv4 that is not docker's, a bridge's or loopback.
+vm_ip() {
+  list_json | jq -r --arg n "$1" '
+    first(.[] | select(.name == $n) | (.state.network // {}) | to_entries[]
+      | select(.key | test("^(lo|docker|br-|veth)") | not)
+      | .value.addresses[] | select(.family == "inet" and .scope == "global") | .address) // empty'
+}
+
+image_fp() {
+  incus image list local: --format json |
+    jq -r --arg a "$IMAGE" 'first(.[] | select(any(.aliases[]?; .name == $a)) | .fingerprint) // empty'
+}
+
+# ---------------------------------------------------------------- names and paths
+
+valid_name() { [[ $1 =~ ^[a-z]([a-z0-9-]*[a-z0-9])?$ ]] && [ "${#1}" -le 63 ]; }
+
+slug() {
+  local s
+  s=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  [ -n "$s" ] || s=ws
+  case $s in [0-9]*) s=d-$s ;; esac
+  s=${s:0:40}
+  printf '%s' "${s%-}"
+}
+
+# Name for a new VM: the folder name, or with 4, 8, 12 hex digits of the path hash
+# when that name is taken by any instance (an ibx one or not).
+pick_name() {
+  local wd=$1 base cand h n
+  local json
+  json=$(list_json)
+  taken() { [ "$1" = "$BUILD_NAME" ] || jq -e --arg n "$1" 'any(.[]; .name == $n)' <<<"$json" >/dev/null; }
+  base=$(slug "$(basename "$wd")")
+  cand=$base
+  if taken "$cand"; then
+    h=$(printf '%s' "$wd" | sha256sum | cut -d' ' -f1)
+    for n in 4 8 12; do
+      cand=$base-${h:0:n}
+      taken "$cand" || break
+    done
+    ! taken "$cand" || die "no free name for $wd"
+  fi
+  printf '%s' "$cand"
+}
+
+check_workdir() {
+  local wd=$1
+  [ "$wd" != / ] || die "refusing to share / into a VM"
+  case $wd in *$'\n'*) die "refusing a path with a newline" ;; esac
+  case $HOME/ in "$wd"/*) die "refusing to share $wd, it holds your home folder" ;; esac
+}
+
+load_key() {
+  local k re='^(ssh-[a-z0-9]+|ecdsa-sha2-[a-z0-9]+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( .*)?$'
+  if [ -r "$KEY_FILE" ]; then
+    k=$(head -n1 "$KEY_FILE")
+  elif [ "$DRY" = 1 ]; then
+    warn "no public key at $KEY_FILE, using a dummy for the dry run"
+    k='ssh-ed25519 AAAAdryrun'
+  else
+    die "no public key at $KEY_FILE (set IBX_KEY to the key that may log in to the VMs)"
+  fi
+  [[ $k =~ $re ]] || die "$KEY_FILE does not look like a public key"
+  printf '%s\n' "$k"
+}
+
+# The per-instance cloud-config of a clone: the login key for the existing user and
+# the host name entry in /etc/hosts. Written as JSON strings, which YAML accepts.
+user_data() {
+  printf '#cloud-config\nmanage_etc_hosts: true\nusers:\n  - name: %s\n    ssh_authorized_keys:\n      - %s\n' \
+    "$GUEST_USER" "$(jq -Rn --arg k "$1" '$k')"
+}
+
+confirm() {
+  if [ "$YES" = 1 ] || [ "$DRY" = 1 ]; then return 0; fi
+  [ -t 0 ] || die "not a terminal, pass --yes to go on"
+  local a
+  read -r -p "ibx: $1 [y/N] " a
+  [[ $a == [yY]* ]] || die "cancelled"
+}
+
+# ---------------------------------------------------------------- waiting
+
+wait_for() { # seconds what command...
+  local secs=$1 what=$2 i
+  shift 2
+  if [ "$DRY" = 1 ]; then
+    printf '+ wait up to %ss for %s\n' "$secs" "$what" >&2
+    return 0
+  fi
+  for ((i = 0; i < secs; i += 2)); do
+    if "$@" </dev/null >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  die "timed out waiting for $what"
+}
+
+wait_agent() { wait_for 180 "the incus agent in $1" incus exec "local:$1" -- true; }
+
+wait_cloud_init() {
+  local name=$1 rc=0
+  if [ "$DRY" = 1 ]; then
+    printf '+ wait for cloud-init in %s\n' "$name" >&2
+    return 0
+  fi
+  info "waiting for cloud-init in $name"
+  incus exec "local:$name" -- timeout 1800 cloud-init status --wait </dev/null >/dev/null || rc=$?
+  case $rc in
+    0) ;;
+    2) warn "cloud-init finished with warnings: incus exec $name -- cloud-init status --long" ;;
+    124) die "cloud-init did not finish in 30 minutes in $name" ;;
+    *) die "cloud-init failed in $name (exit $rc): incus exec $name -- cloud-init status --long" ;;
+  esac
+}
+
+# Run a command line in the VM as the normal user, in a login shell with brew on PATH.
+as_user() { # name command
+  mut incus exec "local:$1" -- su -l "$GUEST_USER" -c "$BREW_ENV; $2"
+}
+
+# ---------------------------------------------------------------- kits
+
+validate_kits() {
+  local k d
+  for k; do
+    [[ $k =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "bad kit name: $k"
+    d=$CONF/kits/$k
+    [ -d "$d" ] || die "no such kit: $k (expected folder $d, see: ibx kit ls)"
+    [ -f "$d/apt.txt" ] || [ -f "$d/brew.txt" ] || die "kit $k has neither apt.txt nor brew.txt"
+  done
+}
+
+apply_kits() { # name kit...
+  local name=$1 k dirs=()
+  shift
+  [ $# -gt 0 ] || return 0
+  validate_kits "$@"
+  [ -f "$CONF/provision.sh" ] || die "missing $CONF/provision.sh (run chezmoi apply)"
+  info "applying kits in $name: $*"
+  mut incus exec "local:$name" -- rm -rf /tmp/ibx
+  mut incus exec "local:$name" -- mkdir -p /tmp/ibx/kits
+  mut incus file push --mode 0755 "$CONF/provision.sh" "local:$name/tmp/ibx/provision.sh"
+  for k; do
+    mut incus file push --recursive "$CONF/kits/$k" "local:$name/tmp/ibx/kits/"
+    dirs+=("/tmp/ibx/kits/$k")
+  done
+  mut incus exec "local:$name" -- chmod -R a+rX /tmp/ibx
+  mut incus exec "local:$name" -- bash /tmp/ibx/provision.sh apt "${dirs[@]}"
+  as_user "$name" "bash /tmp/ibx/provision.sh kit ${dirs[*]}"
+}
+
+# Add kits to the user.ibx.kits tag, without duplicates.
+tag_kits() { # name kit...
+  local name=$1 cur merged
+  shift
+  [ $# -gt 0 ] || return 0
+  cur=$(inst_cfg "$name" user.ibx.kits)
+  merged=$(printf '%s\n' ${cur//,/ } "$@" | awk 'NF && !seen[$0]++' | paste -sd, -)
+  mut incus config set "local:$name" "user.ibx.kits=$merged"
+}
+
+# ---------------------------------------------------------------- ssh agent tunnel
+
+tunnel_ctl() { printf '%s/%s.ctl' "$CTL_DIR" "$1"; }
+tunnel_check() { ssh -S "$(tunnel_ctl "$1")" -O check "$1.ibx" >/dev/null 2>&1; }
+
+tunnel_up() {
+  local name=$1 ctl log
+  tunnel_check "$name" && return 0
+  if [ "$DRY" = 0 ] && [ ! -S "$HOST_AGENT" ]; then
+    warn "no ssh agent socket at $HOST_AGENT, the VM gets no agent"
+    return 0
+  fi
+  mut mkdir -p -m 700 "$CTL_DIR"
+  ctl=$(tunnel_ctl "$name")
+  log=$CTL_DIR/$name.log
+  # A master that was killed leaves its socket behind, and ssh then refuses to
+  # make a new one.
+  [ ! -S "$ctl" ] || mut rm -f -- "$ctl"
+  info "opening the ssh agent tunnel to $name"
+  if ! mut ssh -f -N -M -S "$ctl" -E "$log" -i "$KEY_FILE" -o BatchMode=yes -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 -R "$GUEST_AGENT:$HOST_AGENT" "$name.ibx"; then
+    warn "the agent tunnel failed (is ~/.ssh/config.d/ibx applied?), last lines of $log:"
+    tail -n 5 "$log" >&2 || true
+  fi
+}
+
+tunnel_down() {
+  if tunnel_check "$1"; then
+    mut ssh -S "$(tunnel_ctl "$1")" -O exit "$1.ibx" || true
+  fi
+}
+
+# ---------------------------------------------------------------- creating a VM
+
+need_image() {
+  [ -n "$(image_fp)" ] && return 0
+  if [ "$DRY" = 1 ]; then
+    warn "no image $IMAGE yet (fine for a dry run)"
+  else
+    die "no image $IMAGE yet, build it first: ibx image build"
+  fi
+}
+
+create_vm() { # name workdir kits agent
+  local name=$1 wd=$2 kits=$3 agent=$4 key
+  need_image
+  key=$(load_key)
+  info "creating $name for $wd"
+  mut incus init "local:$IMAGE" "local:$name" --vm \
+    -c "limits.cpu=$CPU" -c "limits.memory=$MEM" -d "root,size=$DISK" \
+    -c user.ibx=true -c "user.ibx.workdir=$wd" -c "user.ibx.kits=$kits" \
+    -c "user.ibx.agent=$agent" -c user.ibx.setup=pending \
+    -c "cloud-init.user-data=$(user_data "$key")"
+  if ! mut incus config device add "local:$name" workdir disk "source=$wd" "path=$wd"; then
+    mut incus delete --force "local:$name" || true
+    die "could not share $wd into the VM, the new VM was removed again"
+  fi
+}
+
+# The login key from cloud-init must still be in authorized_keys after the dotfiles
+# were applied, or ssh NAME.ibx and the agent tunnel cannot log in.
+check_login_key() {
+  local blob
+  [ "$DRY" = 0 ] || return 0
+  blob=$(load_key | cut -d' ' -f2)
+  incus exec "local:$1" -- grep -qF "$blob" "/home/$GUEST_USER/.ssh/authorized_keys" </dev/null 2>&1 ||
+    warn "the login key is missing from ~/.ssh/authorized_keys in $1 (the dotfiles replaced it?), ssh $1.ibx will fail"
+}
+
+# First boot of a new VM, and the retry of one whose setup did not finish.
+setup_vm() { # name kits-csv
+  local name=$1 kits=()
+  IFS=, read -r -a kits <<<"$2" || true
+  wait_cloud_init "$name"
+  # The host name differs from the image's, and the dotfiles use it.
+  info "applying the dotfiles in $name"
+  as_user "$name" 'chezmoi apply --force'
+  apply_kits "$name" ${kits[@]+"${kits[@]}"}
+  check_login_key "$name"
+  mut incus config unset "local:$name" user.ibx.setup
+}
+
+enter() { # name workdir agent
+  local name=$1 wd=$2 agent=$3 pre=''
+  [ "$agent" != true ] || pre="export SSH_AUTH_SOCK=$GUEST_AGENT; "
+  if [ "$DRY" = 1 ]; then
+    mut incus exec "local:$name" -- su -l "$GUEST_USER" -c "${pre}cd $(printf %q "$wd") && exec bash -l"
+    return 0
+  fi
+  exec incus exec "local:$name" -- su -l "$GUEST_USER" -c "${pre}cd $(printf %q "$wd") && exec bash -l"
+}
+
+cmd_enter() {
+  local kits_csv='' agent_req='' wd name created=0 agent kits=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --kit) [ $# -ge 2 ] || die "--kit needs a value"; kits_csv=$2; shift 2 ;;
+      --kit=*) kits_csv=${1#--kit=}; shift ;;
+      --agent) agent_req=true; shift ;;
+      --no-agent) agent_req=false; shift ;;
+      *) die "unknown argument: $1 (see: ibx help)" ;;
+    esac
+  done
+  IFS=, read -r -a kits <<<"$kits_csv" || true
+  validate_kits ${kits[@]+"${kits[@]}"}
+
+  wd=$(pwd -P)
+  check_workdir "$wd"
+  name=$(find_by_workdir "$wd")
+  if [ -z "$name" ]; then
+    name=$(pick_name "$wd")
+    create_vm "$name" "$wd" "$kits_csv" "${agent_req:-true}"
+    created=1
+  fi
+
+  if [ "$created" = 0 ] && [ -n "$agent_req" ] && [ "$agent_req" != "$(inst_cfg "$name" user.ibx.agent)" ]; then
+    mut incus config set "local:$name" "user.ibx.agent=$agent_req"
+    [ "$agent_req" = true ] || tunnel_down "$name"
+  fi
+
+  if [ "$(inst_status "$name")" != Running ]; then
+    info "starting $name"
+    mut incus start "local:$name"
+  fi
+  wait_agent "$name"
+
+  if [ "$created" = 1 ]; then
+    setup_vm "$name" "$kits_csv"
+  elif [ "$(inst_cfg "$name" user.ibx.setup)" = pending ]; then
+    info "the setup of $name did not finish, running it again"
+    setup_vm "$name" "$(inst_cfg "$name" user.ibx.kits)"
+  elif [ ${#kits[@]} -gt 0 ]; then
+    apply_kits "$name" "${kits[@]}"
+    tag_kits "$name" "${kits[@]}"
+  fi
+
+  agent=$([ "$created" = 1 ] && echo "${agent_req:-true}" || inst_cfg "$name" user.ibx.agent)
+  [ "$agent" = false ] || { agent=true; tunnel_up "$name"; }
+  enter "$name" "$wd" "$agent"
+}
+
+# ---------------------------------------------------------------- other commands
+
+# The VM of the current folder, or the one named on the command line.
+target_vm() { # optional-name
+  local name=${1:-}
+  if [ -z "$name" ]; then
+    name=$(find_by_workdir "$(pwd -P)")
+    [ -n "$name" ] || die "no ibx VM for $(pwd -P)"
+  fi
+  valid_name "$name" || die "bad VM name: $name"
+  require_ibx "$name"
+  printf '%s' "$name"
+}
+
+stop_one() {
+  local n=$1
+  [ "$(inst_status "$n")" = Running ] || {
+    info "$n is not running"
+    return 0
+  }
+  tunnel_down "$n"
+  info "stopping $n"
+  mut incus stop "local:$n"
+}
+
+cmd_stop() {
+  local all=0 name='' n
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --all) all=1 ;;
+      -*) die "unknown argument: $1" ;;
+      *) name=$1 ;;
+    esac
+    shift
+  done
+  if [ "$all" = 1 ]; then
+    while IFS= read -r n; do
+      [ -z "$n" ] || stop_one "$n"
+    done < <(list_json | jq -r '.[] | select(.config["user.ibx"] == "true" and .status == "Running") | .name')
+  else
+    name=$(target_vm "$name")
+    stop_one "$name"
+  fi
+}
+
+cmd_delete() {
+  local name=''
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --yes) YES=1 ;;
+      -*) die "unknown argument: $1" ;;
+      *) name=$1 ;;
+    esac
+    shift
+  done
+  name=$(target_vm "$name")
+  [ "$(inst_status "$name")" != Running ] || die "$name is running, stop it first: ibx stop $name"
+  confirm "delete $name (workdir $(inst_cfg "$name" user.ibx.workdir)) and its disk?"
+  mut incus delete "local:$name"
+  mut rm -f -- "$(tunnel_ctl "$name")" "$CTL_DIR/$name.log"
+}
+
+cmd_kit() {
+  local name d
+  case ${1:-} in
+    add)
+      shift
+      [ $# -gt 0 ] || die "usage: ibx kit add KIT..."
+      validate_kits "$@"
+      name=$(target_vm '')
+      if [ "$(inst_status "$name")" != Running ]; then
+        info "starting $name"
+        mut incus start "local:$name"
+      fi
+      wait_agent "$name"
+      apply_kits "$name" "$@"
+      tag_kits "$name" "$@"
+      ;;
+    ls)
+      for d in "$CONF"/kits/*/; do
+        [ -d "$d" ] || continue
+        printf '%s\t%s%s\n' "$(basename "$d")" "$([ -f "$d/apt.txt" ] && echo 'apt ')" "$([ -f "$d/brew.txt" ] && echo brew)"
+      done | column -t -s $'\t'
+      ;;
+    *) die "usage: ibx kit add KIT... | ibx kit ls" ;;
+  esac
+}
+
+cmd_ls() {
+  list_json | jq -e 'any(.[]; .config["user.ibx"] == "true")' >/dev/null || {
+    info "no ibx VMs yet, run ibx in a workdir to make one"
+    return 0
+  }
+  {
+    printf 'NAME\tSTATE\tWORKDIR\tKITS\tIPV4\n'
+    list_json | jq -r '
+      .[] | select(.config["user.ibx"] == "true")
+      | [ .name, .status, (.config["user.ibx.workdir"] // "-"),
+          ((.config["user.ibx.kits"] // "") | if . == "" then "-" else . end),
+          ([ (.state.network // {}) | to_entries[]
+             | select(.key | test("^(lo|docker|br-|veth)") | not)
+             | .value.addresses[] | select(.family == "inet" and .scope == "global") | .address ] | first // "-") ]
+      | @tsv'
+  } | column -t -s $'\t'
+}
+
+# ---------------------------------------------------------------- ssh helpers
+
+cmd_ssh_proxy() {
+  local name=${1:-} ip='' i
+  name=${name%.ibx}
+  valid_name "$name" || die "bad VM name: $name"
+  require_ibx "$name"
+  if [ "$(inst_status "$name")" != Running ]; then
+    info "starting $name"
+    mut incus start "local:$name" || true
+  fi
+  wait_agent "$name"
+  [ "$DRY" = 0 ] || {
+    printf '+ exec nc <ip of %s> 22\n' "$name" >&2
+    return 0
+  }
+  for ((i = 0; i < 60; i++)); do
+    ip=$(vm_ip "$name")
+    if [ -n "$ip" ] && nc -z -w1 "$ip" 22 >/dev/null 2>&1; then
+      exec nc "$ip" 22
+    fi
+    sleep 2
+  done
+  die "$name has no reachable ssh port after 2 minutes"
+}
+
+# The host key comes from the VM itself through the Incus API, never from the network.
+cmd_ssh_known_hosts() {
+  local host=${1:-} name key
+  name=${host%.ibx}
+  valid_name "$name" || exit 1
+  is_ibx "$name" || exit 1
+  key=$(incus exec "local:$name" -- cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null) || exit 1
+  # shellcheck disable=SC2086  # "type base64 comment", the comment is dropped
+  set -- $key
+  [ $# -ge 2 ] || exit 1
+  printf '%s %s %s\n' "$host" "$1" "$2"
+}
+
+# ---------------------------------------------------------------- image build
+
+cmd_image() {
+  [ "${1:-}" = build ] || die "usage: ibx image build [--force]"
+  shift
+  local force=0 old_fp f
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --force) force=1 ;;
+      *) die "unknown argument: $1" ;;
+    esac
+    shift
+  done
+  for f in cloud-init.yml provision.sh; do
+    [ -f "$CONF/$f" ] || die "missing $CONF/$f (run chezmoi apply)"
+  done
+  validate_kits default
+
+  old_fp=$(image_fp)
+  [ -z "$old_fp" ] || [ "$force" = 1 ] || die "image $IMAGE exists already, pass --force to replace it"
+  if exists "$BUILD_NAME"; then
+    # Only a builder that ibx made itself may be deleted, even with --force.
+    { is_ibx "$BUILD_NAME" && [ "$(inst_cfg "$BUILD_NAME" user.ibx.builder)" = true ]; } ||
+      die "an instance named $BUILD_NAME exists that ibx did not make, rename or delete it yourself"
+    [ "$force" = 1 ] || die "a leftover $BUILD_NAME exists (a failed build?), pass --force to delete it"
+    mut incus delete --force "local:$BUILD_NAME"
+  fi
+
+  info "building $IMAGE from $BASE_IMAGE, this takes a while"
+  mut incus init "$BASE_IMAGE" "local:$BUILD_NAME" --vm \
+    -c "limits.cpu=$CPU" -c "limits.memory=$MEM" -d "root,size=$BUILD_DISK" \
+    -c user.ibx=true -c user.ibx.builder=true \
+    -c "cloud-init.user-data=$(cat "$CONF/cloud-init.yml")"
+  mut incus start "local:$BUILD_NAME"
+  wait_agent "$BUILD_NAME"
+  wait_cloud_init "$BUILD_NAME"
+  apply_kits "$BUILD_NAME" default
+  as_user "$BUILD_NAME" 'bash /tmp/ibx/provision.sh finish'
+  mut incus exec "local:$BUILD_NAME" -- bash /tmp/ibx/provision.sh sanitize
+  mut incus stop "local:$BUILD_NAME"
+  if [ "$force" = 1 ]; then
+    mut incus publish "local:$BUILD_NAME" --alias "$IMAGE" --reuse --compression none \
+      "description=ibx default image, built $(date +%F)"
+  else
+    mut incus publish "local:$BUILD_NAME" --alias "$IMAGE" --compression none \
+      "description=ibx default image, built $(date +%F)"
+  fi
+  # publish --reuse already deletes the image that had the alias; only a leftover
+  # (for example after an earlier failed build) is still there.
+  if [ -n "$old_fp" ] && incus image list local: --format json |
+    jq -e --arg f "$old_fp" 'any(.[]; .fingerprint == $f)' >/dev/null; then
+    mut incus image delete "local:$old_fp"
+  fi
+  mut incus delete "local:$BUILD_NAME"
+  info "done: $IMAGE"
+}
+
+# ---------------------------------------------------------------- main
+
+main() {
+  local args=() a
+  for a in "$@"; do
+    case $a in
+      --dry-run) DRY=1 ;;
+      *) args+=("$a") ;;
+    esac
+  done
+  set -- ${args[@]+"${args[@]}"}
+
+  case ${1:-} in
+    help | -h | --help)
+      usage
+      return 0
+      ;;
+  esac
+  command -v incus >/dev/null 2>&1 || die "incus is not installed"
+  command -v jq >/dev/null 2>&1 || die "jq is not installed"
+
+  case ${1:-} in
+    ssh-proxy) shift; cmd_ssh_proxy "$@" ;;
+    ssh-known-hosts) shift; cmd_ssh_known_hosts "$@" ;;
+    ls) shift; cmd_ls "$@" ;;
+    stop) shift; cmd_stop "$@" ;;
+    delete) shift; cmd_delete "$@" ;;
+    kit) shift; cmd_kit "$@" ;;
+    image) shift; cmd_image "$@" ;;
+    '' | --*) cmd_enter "$@" ;;
+    *) die "unknown command: $1 (see: ibx help)" ;;
+  esac
+}
+
+main "$@"

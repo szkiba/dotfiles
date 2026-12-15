@@ -1,0 +1,16 @@
+# Kit for building a Debian live ISO with live-build. Apply it with
+#   ibx --kit live-build        when the VM is created
+#   ibx kit add live-build      on an existing VM
+# The list is a first guess at what a live-build run needs for a hybrid BIOS and
+# UEFI ISO, to be confirmed by a real build.
+live-build
+debootstrap
+xorriso
+squashfs-tools
+cpio
+mtools
+dosfstools
+isolinux
+syslinux-common
+grub-pc-bin
+grub-efi-amd64-bin

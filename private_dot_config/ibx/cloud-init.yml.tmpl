@@ -1,0 +1,96 @@
+#cloud-config
+# First-boot setup of the ibx image, as root. Used by `ibx image build` only. chezmoi
+# fills in the user name, uid and gid of this host, so the image belongs to this
+# user: the workdir share then has matching ownership. Packages and tools that are
+# not needed to get started come from the default kit (kits/default) afterwards,
+# see ibx and provision.sh. Based on /code/ada/cloud-init.yml.
+
+manage_etc_hosts: true
+locale: en_US.UTF-8
+
+users:
+  - name: {{ .chezmoi.username }}
+    uid: {{ .chezmoi.uid }}
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true          # key login only
+
+ssh_pwauth: false
+
+# What Homebrew needs before it can be installed, plus sshd and the tools to
+# fetch Docker's apt key.
+package_update: true
+packages:
+  - build-essential
+  - ca-certificates
+  - curl
+  - file
+  - git
+  - gnupg
+  - locales
+  - openssh-server
+  - procps
+
+write_files:
+  # Marks this as an ibx VM. The dotfiles' .chezmoiignore leaves ~/.ssh/authorized_keys
+  # alone where this file exists, so the dotfiles cannot replace the login key that
+  # cloud-init installs in every clone.
+  - path: /etc/ibx-vm
+    permissions: "0644"
+    content: |
+      Made by ibx. The login key comes from cloud-init, not from the dotfiles.
+  # GitHub's ssh host keys, so git over ssh in the VM never stops at a prompt. The
+  # same pinned keys as the nono wrapper and the sbx ssh-agent kit use.
+  - path: /etc/ssh/ssh_known_hosts
+    permissions: "0644"
+    content: |
+{{ includeTemplate "github_known_hosts" . | trim | indent 6 }}
+
+runcmd:
+  # Align the primary gid with the host's. A no-op when it matches already, as it
+  # does for an ordinary account (user and group both 1000).
+  - - bash
+    - -c
+    - |
+      set -eu
+      u={{ .chezmoi.username }}; g={{ .chezmoi.gid }}
+      if [ "$(id -g "$u")" != "$g" ]; then
+        groupmod -g "$g" "$(id -gn "$u")"
+        chown -R {{ .chezmoi.uid }}:"$g" /home/"$u"
+      fi
+  # Docker CE from docker.com: real dockerd, compose and buildx plugins. The key
+  # is checked against the fingerprint Docker publishes before the repository is
+  # trusted.
+  - - bash
+    - -c
+    - |
+      set -eu
+      export DEBIAN_FRONTEND=noninteractive
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+      fpr=$(gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | awk -F: '/^fpr:/ {print $10; exit}')
+      if [ "$fpr" != 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 ]; then
+        echo "unexpected Docker key fingerprint: $fpr" >&2
+        exit 1
+      fi
+      . /etc/os-release
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list
+      apt-get update
+      apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+      usermod -aG docker {{ .chezmoi.username }}
+  # This Debian cloud image's sshd runs with UsePAM no and has no sshd_config.d
+  # include, so a locked account is refused before the key is tried (ada hit the
+  # same). StreamLocalBindUnlink lets the agent tunnel of ibx replace a stale
+  # socket in /run/user/<uid>.
+  - - bash
+    - -c
+    - |
+      set -eu
+      f=/etc/ssh/sshd_config
+      sed -i -E 's/^[# ]*UsePAM[[:space:]].*/UsePAM yes/' "$f"
+      grep -qx 'UsePAM yes' "$f" || echo 'UsePAM yes' >> "$f"
+      grep -qx 'StreamLocalBindUnlink yes' "$f" || echo 'StreamLocalBindUnlink yes' >> "$f"
+      systemctl restart ssh
+  # Lingering keeps /run/user/<uid> there from boot on. The agent tunnel needs the
+  # folder, and the dotfiles point SSH_AUTH_SOCK at a socket in it.
+  - [ loginctl, enable-linger, {{ .chezmoi.username }} ]
