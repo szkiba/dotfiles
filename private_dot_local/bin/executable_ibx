@@ -303,7 +303,7 @@ tunnel_ctl() { printf '%s/%s.ctl' "$CTL_DIR" "$1"; }
 tunnel_check() { ssh -S "$(tunnel_ctl "$1")" -O check "$1.ibx" >/dev/null 2>&1; }
 
 tunnel_up() {
-  local name=$1 ctl log
+  local name=$1 ctl log cmd
   tunnel_check "$name" && return 0
   if [ "$DRY" = 0 ] && [ ! -S "$HOST_AGENT" ]; then
     warn "no ssh agent socket at $HOST_AGENT, the VM gets no agent"
@@ -316,8 +316,15 @@ tunnel_up() {
   # make a new one.
   [ ! -S "$ctl" ] || mut rm -f -- "$ctl"
   info "opening the ssh agent tunnel to $name"
-  if ! mut ssh -f -N -M -S "$ctl" -E "$log" -i "$KEY_FILE" -o BatchMode=yes -o ExitOnForwardFailure=yes \
-    -o ServerAliveInterval=30 -R "$GUEST_AGENT:$HOST_AGENT" "$name.ibx"; then
+  cmd=(ssh -f -N -M -S "$ctl" -E "$log" -i "$KEY_FILE" -o BatchMode=yes -o ExitOnForwardFailure=yes
+    -o ServerAliveInterval=30 -R "$GUEST_AGENT:$HOST_AGENT" "$name.ibx")
+  if [ "$DRY" = 1 ]; then
+    mut "${cmd[@]}"
+    return 0
+  fi
+  # The master stays in the background. It must not keep our stdout and stderr open,
+  # or `ibx | cat` would wait until the tunnel ends. Its messages go to the -E log.
+  if ! "${cmd[@]}" </dev/null >/dev/null 2>&1; then
     warn "the agent tunnel failed (is ~/.ssh/config.d/ibx applied?), last lines of $log:"
     tail -n 5 "$log" >&2 || true
   fi
