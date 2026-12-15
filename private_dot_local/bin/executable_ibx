@@ -393,13 +393,17 @@ setup_vm() { # name kits-csv
 }
 
 enter() { # name workdir agent
-  local name=$1 wd=$2 agent=$3 pre=''
+  local name=$1 wd=$2 agent=$3 pre='' pty=()
   [ "$agent" != true ] || pre="export SSH_AUTH_SOCK=$GUEST_AGENT; "
+  # su -c starts the command in a new session, and a shell there has no controlling
+  # terminal: "cannot set terminal process group" and no job control. --pty gives it a
+  # terminal of its own. Only with a terminal here, piped input does not need it.
+  [ ! -t 0 ] || pty=(--pty)
   if [ "$DRY" = 1 ]; then
-    mut incus exec "local:$name" -- su -l "$GUEST_USER" -c "${pre}cd $(printf %q "$wd") && exec bash -l"
+    mut incus exec "local:$name" -- su ${pty[@]+"${pty[@]}"} -l "$GUEST_USER" -c "${pre}cd $(printf %q "$wd") && exec bash -l"
     return 0
   fi
-  exec incus exec "local:$name" -- su -l "$GUEST_USER" -c "${pre}cd $(printf %q "$wd") && exec bash -l"
+  exec incus exec "local:$name" -- su ${pty[@]+"${pty[@]}"} -l "$GUEST_USER" -c "${pre}cd $(printf %q "$wd") && exec bash -l"
 }
 
 cmd_enter() {
