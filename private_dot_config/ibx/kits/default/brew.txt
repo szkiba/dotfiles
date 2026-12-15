@@ -8,7 +8,6 @@ jq
 yq
 sops
 step
-node
 chezmoi
 eget
 
@@ -23,6 +22,12 @@ git-subrepo
 git-bug
 gitmux
 mani
+
+# node
+node
+pnpm
+typescript
+typescript-language-server
 
 # go
 go
