@@ -2,7 +2,7 @@
 schemaVersion: "3"
 kind: mixin
 displayName: Global agents
-description: Copies the host ~/.ai/AGENTS.md into the agent instruction files at every start, removes the gh CLI, and in clone mode turns off Claude Code's worktree guard for background jobs.
+description: Copies the host ~/.ai/AGENTS.md into the agent instruction files at create and at every start, removes the gh CLI, and in clone mode turns off Claude Code's worktree guard for background jobs.
 
 # A mixin's agent-context text only becomes a pointer file that the agent reads
 # on demand, so the global rules would not be always on. This copies the mounted
@@ -11,17 +11,17 @@ description: Copies the host ~/.ai/AGENTS.md into the agent instruction files at
 capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
-      startup:
-        - description: Remove the gh CLI, agents get no GitHub CLI and no GitHub token
-          # The sandbox image ships gh in /usr/bin. Removing it is a guardrail:
-          # the real boundary is that no GitHub token is stored for sandboxes
-          # (see the note in ~/.sbxenv.yaml).
-          user: "0"
-          command: |
-            rm -f /usr/bin/gh /usr/local/bin/gh
-            exit 0
-        - description: Add ~/.ai/AGENTS.md to the agent instruction files
-          command: |
+      install:
+        - description: Add ~/.ai/AGENTS.md to the agent instruction files before the agent first starts
+          # Startup hooks run alongside the agent, so it can read its instruction
+          # file before the copy is done. This install hook runs before the
+          # agent first launches, so a new sandbox has the global rules from its
+          # first prompt. The startup hook below runs the same script, anchored
+          # here, to refresh the rules at every later start. It runs as the
+          # agent, because the files must not be root-owned. The folders that
+          # do not exist yet are skipped, as at startup.
+          user: "1000"
+          command: &copy_agents |
             src="$HOME/.ai/AGENTS.md"
             if [ ! -r "$src" ]; then
               echo "global-agents: $src not found, is ~/.ai mounted?" >&2
@@ -39,6 +39,17 @@ capabilities:
               rm -f "$tmp"
             done
             exit 0
+      startup:
+        - description: Remove the gh CLI, agents get no GitHub CLI and no GitHub token
+          # The sandbox image ships gh in /usr/bin. Removing it is a guardrail:
+          # the real boundary is that no GitHub token is stored for sandboxes
+          # (see the note in ~/.sbxenv.yaml).
+          user: "0"
+          command: |
+            rm -f /usr/bin/gh /usr/local/bin/gh
+            exit 0
+        - description: Add ~/.ai/AGENTS.md to the agent instruction files
+          command: *copy_agents
         - description: Turn off the background-job worktree guard in a clone-mode workspace
           command: |
             # In clone mode the workspace is already an isolated clone, so Claude
