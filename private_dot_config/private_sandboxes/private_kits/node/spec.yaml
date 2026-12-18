@@ -1,0 +1,95 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Node.js
+description: Installs Node.js with npm and npx from the official release at a pinned version, checked against the published SHASUMS256.txt, into /usr/local. It adds libatomic when the image lacks it.
+
+# The v3 workloads (claude, shell) ship no Node.js. They do set NPM_CONFIG_PREFIX
+# to /usr/local/share/npm-global, an agent-owned folder that is on the PATH, so
+# npm install -g needs no root and this kit does not touch it.
+#
+# The official glibc build is used. The .tar.gz is used, not the .tar.xz,
+# because the image has no xz. Node 25 and newer no longer ship corepack, so
+# install pnpm or yarn with npm install -g.
+args:
+  version:
+    default: "26.15.0"
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    description: "Node.js version to install, a release from https://nodejs.org/dist"
+
+# provides needs a version, and an arg can only fill it in at build time (an arg
+# with buildArg). These kits have no build step, so the version is written out.
+# Keep it in step with the default above. It is only used for requires and the
+# conflict check, the install hook installs whatever the arg says.
+provides: ["node@26.15.0"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow the Node.js release download, the libatomic package and the npm registry
+    config:
+      install:
+        allow:
+          - nodejs.org:443
+          - deb.debian.org:443
+      runtime:
+        allow:
+          - registry.npmjs.org:443
+          # node-gyp downloads the Node.js headers from here.
+          - nodejs.org:443
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - description: Install Node.js from the official release
+          # Root, because /usr/local and /usr/lib are root-owned. A failed
+          # install fails the sandbox create on purpose. The tarball is unpacked
+          # in a temporary folder first, so its LICENSE, README.md and
+          # CHANGELOG.md do not land in /usr/local.
+          user: "0"
+          command: |
+            set -e
+            case "$(uname -m)" in
+              x86_64) arch=x64 ;;
+              aarch64 | arm64) arch=arm64 ;;
+              *) echo "node: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+            esac
+            v="${{ kit.args.version }}"
+            asset="node-v$v-linux-$arch.tar.gz"
+            url="https://nodejs.org/dist/v$v"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL -o "$tmp/$asset" "$url/$asset"
+            curl -fsSL -o "$tmp/SHASUMS256.txt" "$url/SHASUMS256.txt"
+            want=$(awk -v a="$asset" '$2 == a { print $1 }' "$tmp/SHASUMS256.txt")
+            have=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+            if [ -z "$want" ] || [ "$want" != "$have" ]; then
+              echo "node: checksum of $asset is missing or does not match SHASUMS256.txt" >&2
+              exit 1
+            fi
+            mkdir "$tmp/x"
+            tar -xzf "$tmp/$asset" -C "$tmp/x" --strip-components=1 --no-same-owner
+            # The Docker Hardened Debian image has no libatomic, and node does
+            # not start without it. Only that one package is fetched, over
+            # https because the image's apt sources use http, which the sandbox
+            # policy denies, in a throwaway apt state, with apt checking the
+            # Debian signatures. A full apt-get install is avoided on purpose:
+            # libatomic1 wants gcc-14-base at the exact Debian version, and apt
+            # would swap the image's own packages for it. The library file is
+            # copied next to the other system libraries instead.
+            if ldd "$tmp/x/bin/node" | grep -q 'libatomic.so.1 => not found'; then
+              a="$tmp/apt"
+              mkdir -p "$a/lists/partial" "$a/cache/archives/partial" "$a/sources.d" "$a/dl" "$a/pkg"
+              printf 'Types: deb\nURIs: https://deb.debian.org/debian\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' >"$a/sources.d/debian.sources"
+              o="-o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts=$a/sources.d -o Dir::State::Lists=$a/lists -o Dir::Cache=$a/cache"
+              apt-get $o update
+              (cd "$a/dl" && apt-get $o download libatomic1)
+              dpkg-deb -x "$a"/dl/libatomic1_*.deb "$a/pkg"
+              triplet=$(ls "$a/pkg/usr/lib")
+              mkdir -p "/usr/lib/$triplet"
+              cp -a "$a/pkg/usr/lib/$triplet"/libatomic.so.1* "/usr/lib/$triplet/"
+            fi
+            cp -a "$tmp/x/bin" "$tmp/x/include" "$tmp/x/lib" "$tmp/x/share" /usr/local/
+            # npm starts with #!/usr/bin/env node, so node has to be on the PATH.
+            PATH="/usr/local/bin:$PATH"
+            node --version
+            npm --version

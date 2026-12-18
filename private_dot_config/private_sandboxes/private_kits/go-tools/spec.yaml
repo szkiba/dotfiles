@@ -1,0 +1,137 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Go tools
+description: Installs golangci-lint, gosec and govulncheck at pinned versions into /go/bin. golangci-lint and gosec come from their GitHub release, checked against the release checksums file. govulncheck is built with go install. It needs the go kit.
+
+# Kept apart from the go kit because the tools move on their own schedule, a
+# sandbox that only builds Go does not need them, and govulncheck needs a
+# network rule (vuln.go.dev) that the global policy does not allow.
+#
+# requires makes the go kit's install hook run first, which creates /go owned by
+# the agent and puts Go in /usr/local/go. Every tool goes to $GOPATH/bin, which
+# is /go/bin and on the PATH of the v3 workloads.
+#
+# golangci-lint is installed from its release binary, as its documentation asks,
+# not with go install. gosec has release binaries too. govulncheck publishes
+# none, so it is built from source, which takes a minute at sandbox create.
+args:
+  golangciLintVersion:
+    default: "2.16.0"
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    description: "golangci-lint version to install"
+  gosecVersion:
+    default: "2.30.0"
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    description: "gosec version to install"
+  govulncheckVersion:
+    default: "1.11.0"
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    description: "govulncheck version to install"
+
+# provides needs a version, and an arg can only fill it in at build time (an arg
+# with buildArg). These kits have no build step, so the version is written out.
+# Keep it in step with the default above. It is only used for requires and the
+# conflict check, the install hook installs whatever the arg says.
+provides: ["golangci-lint@2.16.0", "gosec@2.30.0", "govulncheck@1.11.0"]
+
+requires: ["go"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow the tool downloads and the Go module proxy while installing, and the vulnerability database at runtime
+    config:
+      install:
+        allow:
+          - github.com:443
+          - release-assets.githubusercontent.com:443
+          - proxy.golang.org:443
+          - sum.golang.org:443
+          # A tool version that needs a newer Go than the go kit installs makes
+          # go install fetch that toolchain, which the proxy redirects to here.
+          - storage.googleapis.com:443
+      runtime:
+        allow:
+          # govulncheck reads its vulnerability database from here.
+          - vuln.go.dev:443
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - description: Install golangci-lint from the GitHub release
+          # A failed install fails the sandbox create on purpose. GOPATH comes
+          # from the go kit, with /go as the fallback.
+          user: "1000"
+          env: [GOPATH]
+          command: |
+            set -e
+            case "$(uname -m)" in
+              x86_64) arch=amd64 ;;
+              aarch64 | arm64) arch=arm64 ;;
+              *) echo "golangci-lint: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+            esac
+            bin="${GOPATH:-/go}/bin"
+            v="${{ kit.args.golangciLintVersion }}"
+            dir="golangci-lint-$v-linux-$arch"
+            asset="$dir.tar.gz"
+            url="https://github.com/golangci/golangci-lint/releases/download/v$v"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL -o "$tmp/$asset" "$url/$asset"
+            curl -fsSL -o "$tmp/checksums.txt" "$url/golangci-lint-$v-checksums.txt"
+            want=$(awk -v a="$asset" '$2 == a { print $1 }' "$tmp/checksums.txt")
+            have=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+            if [ -z "$want" ] || [ "$want" != "$have" ]; then
+              echo "golangci-lint: checksum of $asset is missing or does not match the checksums file" >&2
+              exit 1
+            fi
+            tar -xzf "$tmp/$asset" -C "$tmp" "$dir/golangci-lint"
+            mkdir -p "$bin"
+            install -m 0755 "$tmp/$dir/golangci-lint" "$bin/golangci-lint"
+            "$bin/golangci-lint" --version
+
+        - description: Install gosec from the GitHub release
+          user: "1000"
+          env: [GOPATH]
+          command: |
+            set -e
+            case "$(uname -m)" in
+              x86_64) arch=amd64 ;;
+              aarch64 | arm64) arch=arm64 ;;
+              *) echo "gosec: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+            esac
+            bin="${GOPATH:-/go}/bin"
+            v="${{ kit.args.gosecVersion }}"
+            asset="gosec_${v}_linux_${arch}.tar.gz"
+            url="https://github.com/securego/gosec/releases/download/v$v"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL -o "$tmp/$asset" "$url/$asset"
+            curl -fsSL -o "$tmp/checksums.txt" "$url/gosec_${v}_checksums.txt"
+            want=$(awk -v a="$asset" '$2 == a { print $1 }' "$tmp/checksums.txt")
+            have=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+            if [ -z "$want" ] || [ "$want" != "$have" ]; then
+              echo "gosec: checksum of $asset is missing or does not match the checksums file" >&2
+              exit 1
+            fi
+            tar -xzf "$tmp/$asset" -C "$tmp" gosec
+            mkdir -p "$bin"
+            install -m 0755 "$tmp/gosec" "$bin/gosec"
+            "$bin/gosec" -version
+
+        - description: Build govulncheck with go install
+          # The module proxy and checksum database verify what is built. The
+          # hook runs with a small environment, so go is called by its full path.
+          user: "1000"
+          env: [GOPATH]
+          command: |
+            set -e
+            go=/usr/local/go/bin/go
+            if [ ! -x "$go" ]; then
+              echo "govulncheck: $go not found, the go kit has to be in the sandbox" >&2
+              exit 1
+            fi
+            export GOPATH="${GOPATH:-/go}"
+            export GOBIN="$GOPATH/bin"
+            "$go" install "golang.org/x/vuln/cmd/govulncheck@v${{ kit.args.govulncheckVersion }}"
+            "$GOBIN/govulncheck" -version

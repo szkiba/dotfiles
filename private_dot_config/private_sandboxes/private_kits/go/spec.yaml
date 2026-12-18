@@ -1,0 +1,80 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Go
+description: Installs the Go toolchain from the official release at a pinned version, checked against the published SHA-256, into /usr/local/go. It sets GOPATH to /go.
+
+# The v3 workloads (claude, shell) ship no Go. Their PATH already lists
+# /usr/local/go/bin and /go/bin, so installing there needs no PATH change, and
+# go install puts tools on the PATH. The image has no C compiler, so cgo is off
+# and only pure Go builds work (go test -race needs cgo).
+#
+# GOPATH is exported through an argument with env, because a kit cannot set an
+# environment variable any other way without a Dockerfile.
+args:
+  version:
+    default: "1.27.5"
+    pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    description: "Go version to install"
+  gopath:
+    default: "/go"
+    # Only /go works: the install hook creates that folder, and /go/bin is the
+    # one on the PATH. The arg exists to export GOPATH, nothing else.
+    enum: ["/go"]
+    env: GOPATH
+    description: "GOPATH inside the sandbox, fixed at /go"
+
+# provides needs a version, and an arg can only fill it in at build time (an arg
+# with buildArg). These kits have no build step, so the version is written out.
+# Keep it in step with the default above. It is only used for requires and the
+# conflict check, the install hook installs whatever the arg says.
+provides: ["go@1.27.5"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    description: Allow the Go release download, and the module proxy and checksum database
+    config:
+      install:
+        allow:
+          - dl.google.com:443
+      runtime:
+        allow:
+          - proxy.golang.org:443
+          - sum.golang.org:443
+          # The proxy answers a Go toolchain download with a redirect to this
+          # host. go does that when a go.mod asks for a newer Go than the
+          # installed one. Plain module zips come from the proxy itself.
+          - storage.googleapis.com:443
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - description: Install Go from the official release
+          # Root, because /usr/local and /go are root-owned. A failed install
+          # fails the sandbox create on purpose. dl.google.com serves the same
+          # files as go.dev/dl, which the global policy does not allow.
+          user: "0"
+          command: |
+            set -e
+            case "$(uname -m)" in
+              x86_64) arch=amd64 ;;
+              aarch64 | arm64) arch=arm64 ;;
+              *) echo "go: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+            esac
+            v="${{ kit.args.version }}"
+            asset="go$v.linux-$arch.tar.gz"
+            url="https://dl.google.com/go/$asset"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL -o "$tmp/$asset" "$url"
+            want=$(curl -fsSL "$url.sha256")
+            have=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
+            if [ -z "$want" ] || [ "$want" != "$have" ]; then
+              echo "go: checksum of $asset is missing or does not match $url.sha256" >&2
+              exit 1
+            fi
+            rm -rf /usr/local/go
+            tar -xzf "$tmp/$asset" -C /usr/local --no-same-owner
+            mkdir -p /go/bin /go/pkg/mod
+            chown -R 1000:1000 /go
+            /usr/local/go/bin/go version

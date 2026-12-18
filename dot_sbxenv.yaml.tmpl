@@ -21,9 +21,17 @@ args:
 
 agent: claude
 kits:
+# Not pinned on purpose: the tags are the agent versions and they change almost
+# daily, so a pin would leave the agents behind. The cost is that the image can
+# change under us (the v3 workloads ship no Go or Node, which the go and node
+# kits make up for). To pin for a while, use a tag from
+# curl -s 'https://hub.docker.com/v2/repositories/sbx/claude/tags?page_size=5'
   - docker.io/sbx/claude:latest
   - docker.io/sbx/codex-mixin:latest
   - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/global-agents
+  - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/go
+  - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/go-tools
+  - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/node
   - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/openspec
   - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/jj
   - [[ .chezmoi.homeDir ]]/.config/sandboxes/kits/ssh-agent
