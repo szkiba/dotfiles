@@ -1,8 +1,10 @@
-# Kit for building a Debian live ISO with live-build. Apply it with
+# Kit for building a Debian live ISO with live-build and booting it to test it.
+# Apply it with
 #   ibx --kit live-build        when the VM is created
 #   ibx kit add live-build      on an existing VM
-# The list is a first guess at what a live-build run needs for a hybrid BIOS and
-# UEFI ISO, to be confirmed by a real build.
+# The build tools below are a first guess at what a live-build run needs for a
+# hybrid BIOS and UEFI ISO, to be confirmed by a real build. The test tools at
+# the end are for booting the finished ISO.
 live-build
 debootstrap
 xorriso
@@ -14,3 +16,7 @@ isolinux
 syslinux-common
 grub-pc-bin
 grub-efi-amd64-bin
+# Test tools: qemu runs the ISO, ovmf is the UEFI firmware it needs to test the
+# UEFI boot.
+qemu-system-x86
+ovmf
