@@ -13,56 +13,18 @@ description: Installs the OpenSpec CLI from its GitHub release binary at a pinne
 # build needs the musl loader and libstdc++, which this Debian based image lacks,
 # so it fails to start with "not found". The glibc build needs glibc 2.17 or
 # newer and nothing else.
+#
+# The install runs once, when the kit is built (openspec.dockerfile), and sbx
+# caches the result. A new sandbox does not download the CLI again. A different
+# version rebuilds the overlay once. The binary lands in /usr/local/bin, which is
+# on the PATH, and is root-owned.
+dockerfile: openspec.dockerfile
+
 args:
   version:
     default: "1.16.0"
     pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
     description: "OpenSpec CLI version to install"
+    buildArg: OPENSPEC_VERSION
 
-capabilities:
-  - type: com.docker.sandbox/lifecycle@1
-    config:
-      install:
-        - description: Install the OpenSpec CLI from the GitHub release
-          # ~/.local/bin is on the agent's PATH. A failed install fails the
-          # sandbox create on purpose. The tarball is searched for an executable
-          # named openspec at its top or one folder down, and the create fails
-          # with a clear message if there is none.
-          user: "1000"
-          command: |
-            set -e
-            case "$(uname -m)" in
-              x86_64) arch=x64 ;;
-              aarch64 | arm64) arch=arm64 ;;
-              *) echo "openspec: unsupported architecture $(uname -m)" >&2; exit 1 ;;
-            esac
-            v="${{ kit.args.version }}"
-            asset="openspec-linux-$arch.tar.gz"
-            url="https://github.com/Fission-AI/OpenSpec/releases/download/v$v"
-            tmp=$(mktemp -d)
-            trap 'rm -rf "$tmp"' EXIT
-            curl -fsSL -o "$tmp/$asset" "$url/$asset"
-            curl -fsSL -o "$tmp/SHA256SUMS" "$url/SHA256SUMS"
-            want=$(grep -F "$asset" "$tmp/SHA256SUMS" | cut -d' ' -f1)
-            have=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
-            if [ -z "$want" ] || [ "$want" != "$have" ]; then
-              echo "openspec: checksum of $asset is missing or does not match SHA256SUMS" >&2
-              exit 1
-            fi
-            mkdir "$tmp/x"
-            tar -xzf "$tmp/$asset" -C "$tmp/x"
-            bin=
-            for f in "$tmp/x/openspec" "$tmp/x"/*/openspec; do
-              if [ -f "$f" ]; then
-                bin=$f
-                break
-              fi
-            done
-            if [ -z "$bin" ]; then
-              echo "openspec: no file named openspec in $asset" >&2
-              exit 1
-            fi
-            mkdir -p "$HOME/.local/bin"
-            cp "$bin" "$HOME/.local/bin/openspec"
-            chmod 755 "$HOME/.local/bin/openspec"
-            "$HOME/.local/bin/openspec" --version
+provides: ["openspec@${{ kit.args.version }}"]

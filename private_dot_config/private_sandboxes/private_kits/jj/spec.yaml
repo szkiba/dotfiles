@@ -4,46 +4,24 @@ kind: mixin
 displayName: Jujutsu
 description: Installs the jj (Jujutsu) version control CLI from the GitHub release at a pinned version, checked against the SHA-256 that GitHub records for the asset.
 
+# The install runs once, when the kit is built (jj.dockerfile), and sbx caches
+# the result. A new sandbox does not download jj again. A different version
+# rebuilds the overlay once. jj lands in /usr/local/bin, which is on the PATH.
+# The startup hook below is not an install step and stays as it was.
+dockerfile: jj.dockerfile
+
 args:
   version:
     default: "0.48.0"
     pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
     description: "jj version to install"
+    buildArg: JJ_VERSION
+
+provides: ["jj@${{ kit.args.version }}"]
 
 capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:
-      install:
-        - description: Install jj from the GitHub release
-          # ~/.local/bin is on the agent's PATH. A failed install fails the
-          # sandbox create on purpose. The release has no checksum file, so the
-          # digest field that the GitHub API gives for every asset is used. A
-          # release from before GitHub added digests has none, and fails here.
-          # The API allows 60 calls an hour without a token, one per create.
-          user: "1000"
-          command: |
-            set -e
-            case "$(uname -m)" in
-              x86_64) arch=x86_64 ;;
-              aarch64 | arm64) arch=aarch64 ;;
-              *) echo "jj: unsupported architecture $(uname -m)" >&2; exit 1 ;;
-            esac
-            v="${{ kit.args.version }}"
-            asset="jj-v${v}-${arch}-unknown-linux-musl.tar.gz"
-            tmp=$(mktemp -d)
-            trap 'rm -rf "$tmp"' EXIT
-            curl -fsSL -o "$tmp/$asset" "https://github.com/jj-vcs/jj/releases/download/v${v}/${asset}"
-            want=$(curl -fsSL "https://api.github.com/repos/jj-vcs/jj/releases/tags/v${v}" |
-              jq -r --arg a "$asset" '.assets[] | select(.name == $a) | .digest // empty')
-            want=${want#sha256:}
-            have=$(sha256sum "$tmp/$asset" | cut -d' ' -f1)
-            if [ -z "$want" ] || [ "$want" != "$have" ]; then
-              echo "jj: checksum of $asset is missing or does not match the GitHub release digest" >&2
-              exit 1
-            fi
-            mkdir -p "$HOME/.local/bin"
-            tar -xzf "$tmp/$asset" -C "$HOME/.local/bin" ./jj
-            "$HOME/.local/bin/jj" --version
       startup:
         - description: Initialize jj in colocated mode when the workspace is a git repo without .jj
           command: |
