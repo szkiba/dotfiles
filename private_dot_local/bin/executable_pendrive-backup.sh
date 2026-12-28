@@ -76,18 +76,14 @@ required_token="3274d5c7-8c1f-400f-a3aa-17481d07da2c"
 
 # Missing folders are skipped, so they can be added later on this machine.
 DIRS=(
-  "/usr/share/icons/crystal"
-  "/usr/share/icons/oxygen"
+  "$HOME/.local/share/icons/crystal"
+  "$HOME/.local/share/icons/oxygen"
   "$HOME/Dropbox/Private/CloudBox"
   "$HOME/Dropbox/Private/CloudPass"
   "$HOME/Homebox/LocalBox"
   "$HOME/Homebox/LocalPass"
   "$HOME/Homebox/LocalWork"
   "$HOME/Homebox/PrivateLegacy"
-  "$HOME/.ssh"
-  "$HOME/.gnupg"
-  "$HOME/.config/sops"
-  "$HOME/.passage"
 )
 
 target=${1:-}
