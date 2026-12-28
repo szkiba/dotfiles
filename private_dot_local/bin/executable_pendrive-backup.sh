@@ -32,8 +32,10 @@
 #   sudo partprobe "$DISK"
 #   sudo udevadm settle
 #
-#   # btrfs. Compression is only a mount option, so nothing to do for "no compression".
-#   sudo mkfs.btrfs -f -L backup "$PART"
+#   # btrfs, with metadata and data both DUP: every block is stored twice on the stick,
+#   # so it holds half as much. Compression is only a mount option, so there is
+#   # nothing to do for "no compression".
+#   sudo mkfs.btrfs -f -m dup -d dup -L backup "$PART"
 #
 #   # Mount the top level, make the subvolumes, give them to the user who runs this.
 #   sudo umount "$PART" 2>/dev/null || true      # in case it was automounted again
